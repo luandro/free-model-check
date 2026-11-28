@@ -65,6 +65,8 @@ PROVIDER_BASES = {
     "kilo": "https://ai-gateway.kilo.ai/api/v1",
 }
 ENV_KEY_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# ANSI escape sequences (CSI colour/reset, OSC) that wrap CLI output.
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[()][0-9A-B]")
 
 
 class CatalogueError(Exception):
@@ -147,7 +149,9 @@ def first_line(value: bytes | str, secrets: Sequence[str] = ()) -> str:
     """
     text = value.decode("utf-8", "replace") if isinstance(value, bytes) else value
     for line in text.splitlines():
-        cleaned = " ".join(line.split())
+        # Strip ANSI escape sequences (colour/reset codes) so a bare reset like
+        # "\x1b[0m" is not mistaken for the error message.
+        cleaned = " ".join(_ANSI_RE.sub("", line).split())
         if cleaned:
             return redact(cleaned, secrets)[:200]
     return ""
@@ -421,7 +425,8 @@ def plan_probe(
             return None, probe_result(None, None, "no opencode binary")
         if not os.path.isabs(binary):
             return None, probe_result(None, None, "opencode binary is not an absolute path")
-        command = [binary, "run", "--model", f"opencode/{route_model}", PROBE_PROMPT]
+        command = [binary, "run", "--standalone", "--archived", "--auto",
+                   "--model", f"opencode/{route_model}", PROBE_PROMPT]
         request = {"mode": "cli", "command": command, "timeout": timeout}
         # The CLI's stderr is captured into state, so every credential in the
         # environment must be redactable, not just the OpenRouter token.
@@ -638,13 +643,16 @@ def namespace_command(command: list[str], sandbox: dict[str, Any]) -> list[str] 
         # its lifetime to the probe worker, so a deadline kill tears it down.
         "--die-with-parent",
         "--as-pid-1",
+        # ro-bind / FIRST, then --dev/--proc: binding / read-only after --dev
+        # would overmount /dev read-only and break /dev/null (EACCES), which
+        # makes the standalone server fail to spawn.
+        "--ro-bind",
+        "/",
+        "/",
         "--dev",
         "/dev",
         "--proc",
         "/proc",
-        "--ro-bind",
-        "/",
-        "/",
     ]
     if os.path.isdir("/tmp"):
         argv += ["--bind", "/tmp", "/tmp"]
@@ -656,8 +664,9 @@ def namespace_command(command: list[str], sandbox: dict[str, Any]) -> list[str] 
     data_home = sandbox.get("data_home")
     if data_home and os.path.isdir(data_home):
         argv += ["--bind", data_home, data_home]
-    # Throwaway cache/runtime tmpfs so the CLI does not touch the real caches.
-    for key in ("cache", "runtime"):
+    # Throwaway state/config/cache/runtime tmpfs so the CLI never touches the
+    # real XDG trees (and the host service.json is not used).
+    for key in ("state", "config", "cache", "runtime"):
         argv += ["--tmpfs", sandbox[key]]
     argv += list(command)
     return argv
@@ -666,31 +675,53 @@ def namespace_command(command: list[str], sandbox: dict[str, Any]) -> list[str] 
 def build_cli_sandbox(state_dir: str) -> dict[str, Any]:
     """Build a throwaway sandbox for the OpenCode CLI probe.
 
-    The probe runs an untrusted free model. This provides filesystem and
-    credential containment: the child environment drops the probe's own
-    provider keys (AA_API_KEY, OPENROUTER_API_KEY, ...) so they are not
-    reachable, and ~/.ssh is masked. The OpenCode data dir is kept (the CLI
-    needs its auth) and cache/runtime are throwaway tmpfs.
+    The probe runs an untrusted free model, so the OpenCode CLI is started with
+    ``--standalone --archived --auto`` (a private server that loads OUR config,
+    not the user's background service) and an inline, highest-precedence config
+    that DENIES ALL TOOLS (``permissions``/``policies``). The model can therefore
+    only emit text -- it cannot run shell, read/write files, or fetch URLs.
+
+    The child environment drops the probe's provider keys (AA_API_KEY,
+    OPENROUTER_API_KEY, ...), isolates XDG_STATE_HOME (so the host service.json
+    is not used) and XDG_CONFIG_HOME, and disables project/Claude-Code config.
+    The OpenCode data dir (auth/DB) is kept so the CLI can authenticate.
     """
     base = tempfile.mkdtemp(prefix="fm-probe-")
+    state = os.path.join(base, "state")
+    config = os.path.join(base, "config")
     cache = os.path.join(base, "cache")
     runtime = os.path.join(base, "runtime")
-    for path in (cache, runtime):
+    for path in (state, config, cache, runtime):
         os.makedirs(path, exist_ok=True)
     os.chmod(runtime, 0o700)
     data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    # Minimal environment: no provider keys, no inherited secrets.
+    deny = {
+        "mcp": {"servers": {}},
+        "plugins": [],
+        "skills": [],
+        "instructions": [],
+        "permissions": [{"action": "*", "resource": "*", "effect": "deny"}],
+        "policies": [{"action": "tool.use:*", "effect": "deny"}],
+    }
+    # Minimal environment: no provider keys, isolated state/config, inline deny.
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": os.environ.get("HOME", "/root"),
         "LANG": os.environ.get("LANG", "C.UTF-8"),
         "LC_ALL": os.environ.get("LC_ALL", "C.UTF-8"),
         "XDG_DATA_HOME": data_home,
+        "XDG_STATE_HOME": state,
+        "XDG_CONFIG_HOME": config,
         "XDG_CACHE_HOME": cache,
         "XDG_RUNTIME_DIR": runtime,
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+        "OPENCODE_DISABLE_CLAUDE_CODE": "1",
+        "OPENCODE_CONFIG_CONTENT": json.dumps(deny),
     }
     return {
         "base": base,
+        "state": state,
+        "config": config,
         "cache": cache,
         "runtime": runtime,
         "data_home": data_home,
