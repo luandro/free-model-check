@@ -39,6 +39,16 @@ EOF
 
 sha_of() { sha256sum "$1" | cut -d' ' -f1; }
 
+# Anchored manifest lookups (a row is "<path> sha256:<hash>"): anchor to the
+# line start and the " sha256:" separator so a path that is a substring of
+# another cannot match, consistent with the anchored awk recording.
+manifest_hash() {
+    awk -v p="$1 sha256:" 'index($0, p) == 1 { sub(/.*sha256:/, ""); print; exit }' "$MANIFEST" 2>/dev/null
+}
+manifest_has() {
+    awk -v p="$1 sha256:" 'index($0, p) == 1 { found = 1 } END { exit(found ? 0 : 1) }' "$MANIFEST" 2>/dev/null
+}
+
 # Acquire the exclusive lock on $1 (wait $2 seconds) by re-execing this script
 # through the python helper. The helper opens the lock O_RDONLY|O_NOFOLLOW|
 # O_NONBLOCK (never follows a symlink, never blocks on a FIFO, never truncates),
@@ -738,8 +748,11 @@ if [[ -L "$SKILL_LINK" ]]; then
         # re-pointed rather than fatal: the installer moved the target, and
         # --update is the documented repair. An unowned link is never touched,
         # with or without --update.
-        if grep -qF "$SKILL_LINK " "$MANIFEST" 2>/dev/null; then
+        if manifest_has "$SKILL_LINK"; then
             ln -sfn "$SKILL_TARGET" "$SKILL_LINK"
+            # Record the new target so uninstall can verify and remove the link
+            # (otherwise the stale row keeps the manifest and skips the link).
+            manifest_add "[files]" "$SKILL_LINK symlink:$SKILL_TARGET"
         else
             die "skill link $SKILL_LINK exists but points to $current_target (expected $SKILL_TARGET)"
         fi
@@ -953,7 +966,7 @@ publish_catalogue() {
             # hash). --update is the explicit, user-driven recovery path; a
             # foreign file with no row is still never overwritten.
             local rec
-            rec="$(grep -F "$dest " "$MANIFEST" 2>/dev/null | head -1 | sed 's/.*sha256://')" || true
+            rec="$(manifest_hash "$dest")"
             [[ -n "$rec" ]] && replace=1
         fi
         # errexit is disabled around the call so a non-zero rc reaches the check.

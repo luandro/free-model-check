@@ -251,14 +251,16 @@ def load_credentials(env_path: Path, repo_env: Path) -> dict[str, str]:
     """Keys from the dedicated env file, falling back to the repo .env.
 
     The repo fallback is only used when this script is actually running from a
-    checkout (a ``.git`` directory at the repo root). An installed copy lives in
-    the state dir with no repo, so its computed "repo root" would be ``$HOME``
-    and the fallback would read ``~/.env`` -- outside the 0700 state dir and
-    possibly world-readable. In that case only the dedicated env file is used.
+    checkout, identified by the repo's own ``free_model_filter.py`` marker at the
+    computed root (NOT a bare ``.git``, which a dotfile ``$HOME`` often has). An
+    installed copy lives in the state dir with no such marker, so its computed
+    "repo root" would be ``$HOME`` and the fallback would read ``~/.env`` --
+    outside the 0700 state dir and possibly world-readable. In that case only the
+    dedicated env file is used.
     """
     if env_path.is_file():
         return read_env_file(env_path)
-    if (repo_env.parent / ".git").exists() and repo_env.is_file():
+    if (repo_env.parent / "free_model_filter.py").exists() and repo_env.is_file():
         return read_env_file(repo_env)
     return {}
 
@@ -465,9 +467,14 @@ def verbose_line(entry: dict[str, Any]) -> str:
 
 
 def classify_http_error(status: int, latency_ms: int) -> dict[str, Any]:
-    """Map an HTTP error status to the documented classification."""
+    """Map an HTTP error status to the documented classification.
+
+    A 401/403 is a problem with OUR credentials, not the route, so it is
+    reported as unknown (None) rather than dead -- otherwise one bad key would
+    mark every route of that provider dead.
+    """
     if status in (401, 403):
-        return probe_result(False, status, "auth failed", latency_ms)
+        return probe_result(None, status, "auth failed (provider key)", latency_ms)
     if status == 429:
         return probe_result(None, status, "rate limited", latency_ms)
     if 500 <= status < 600:
@@ -612,10 +619,20 @@ def run_cli_probe(request: dict[str, Any], timeout: float,
         # as dead would be a false negative.
         if captured.startswith("bwrap:"):
             return probe_result(None, None, captured, latency)
+        # A quota / rate / usage-limit message is a transient provider-side
+        # condition, not a dead route: report unknown (None), not false.
+        lowered = captured.lower()
+        if any(word in lowered for word in ("usage limit", "rate limit", "quota", "too many requests")):
+            return probe_result(None, None, captured or f"exit {process.returncode}", latency)
         reason = captured or f"exit {process.returncode}"
         return probe_result(False, None, reason, latency)
-    if (stdout or "").strip():
+    # Success requires the model to actually answer: a non-empty stdout that
+    # does not contain an affirmative token is not proof of availability.
+    out = (stdout or "").strip()
+    if out and "ok" in out.lower():
         return probe_result(True, None, None, latency)
+    if out:
+        return probe_result(None, None, "no affirmative response", latency)
     return probe_result(False, None, "empty stdout", latency)
 
 
@@ -962,16 +979,22 @@ def read_streams(
 
 
 def terminate_group(pgid: int) -> None:
-    """SIGTERM a process group, then SIGKILL only if it is still there."""
+    """SIGTERM a process group, then SIGKILL only if it is still there.
+
+    Polls for the group to exit instead of sleeping the full grace period, so a
+    child that dies promptly does not add a fixed multi-second delay.
+    """
     try:
         os.killpg(pgid, signal.SIGTERM)
     except OSError:
         return
-    try:
-        time.sleep(KILL_GRACE_SECONDS)
-        os.killpg(pgid, 0)
-    except OSError:
-        return
+    deadline = time.monotonic() + KILL_GRACE_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except OSError:
+            return  # the group is gone
+        time.sleep(0.1)
     try:
         os.killpg(pgid, signal.SIGKILL)
     except OSError:

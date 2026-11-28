@@ -37,6 +37,17 @@ CATALOGUE="$STATE_DIR/free_models.json"
 PROBE="$STATE_DIR/free-models-probe.py"
 STATE_FILE="$STATE_DIR/free_models_junior.json"
 
+# Anchored manifest lookups: a row is "<path> sha256:<hash>". Anchoring to the
+# start of the line (and the " sha256:" separator) prevents a path that is a
+# substring of another from matching, and keeps the existence test consistent
+# with the anchored awk replacement used when recording.
+manifest_hash() {
+    awk -v p="$1 sha256:" 'index($0, p) == 1 { sub(/.*sha256:/, ""); print; exit }' "$MANIFEST" 2>/dev/null
+}
+manifest_has() {
+    awk -v p="$1 sha256:" 'index($0, p) == 1 { found = 1 } END { exit(found ? 0 : 1) }' "$MANIFEST" 2>/dev/null
+}
+
 usage() {
     cat <<'EOF'
 Usage: free-models-refresh.sh [--skip-filter] [--dry-run] [-h|--help]
@@ -148,8 +159,9 @@ fi
 # 5. Load credentials from $ENV_FILE as data (never printed).
 if [ -f "$ENV_FILE" ]; then
     # Grammar matches install.sh and the probe: optional "export ", KEY=VALUE,
-    # one pair of surrounding quotes stripped. A line whose key is not a valid
-    # shell identifier is ignored rather than exported.
+    # surrounding whitespace trimmed and one pair of surrounding quotes stripped.
+    # Only the three keys the pipeline needs are exported -- never PATH,
+    # LD_PRELOAD, or anything else that happens to be in the file.
     while IFS='=' read -r key value; do
         case "$key" in
             ''|'#'*) continue ;;
@@ -157,6 +169,9 @@ if [ -f "$ENV_FILE" ]; then
         key="${key#export }"
         key="${key//[[:space:]]/}"
         value="${value%$'\r'}"
+        # Trim surrounding whitespace.
+        value="${value#"${value%%[![:space:]]*}"}"
+        value="${value%"${value##*[![:space:]]}"}"
         # Strip one matching pair of surrounding quotes.
         first="${value:0:1}"
         last="${value: -1}"
@@ -164,9 +179,13 @@ if [ -f "$ENV_FILE" ]; then
            { [ "$first" = '"' ] || [ "$first" = "'" ]; }; then
             value="${value:1:${#value}-2}"
         fi
-        if printf '%s' "$key" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$'; then
-            export "$key=$value"
-        fi
+        case "$key" in
+            AA_API_KEY|OPENROUTER_API_KEY|OPENCODE_BIN)
+                if printf '%s' "$key" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$'; then
+                    export "$key=$value"
+                fi
+                ;;
+        esac
     done < "$ENV_FILE"
 else
     echo "warning: env file $ENV_FILE not found; continuing" >&2
@@ -242,7 +261,7 @@ PY
             if [ -e "$dest" ] || [ -L "$dest" ]; then
                 # Overwrite only a file we own AND whose content is unchanged
                 # since we recorded it. A user replacement is never clobbered.
-                recorded="$(grep -F "$dest " "$MANIFEST" 2>/dev/null | head -1 | sed 's/.*sha256://')" || true
+                recorded="$(manifest_hash "$dest")"
                 current="$(sha256sum "$dest" 2>/dev/null | cut -d' ' -f1)" || true
                 if [ -z "$recorded" ] || [ "$recorded" != "$current" ]; then
                     echo "warning: $dest is not ours or was modified; not overwriting" >&2
@@ -330,7 +349,7 @@ done
 prc=0
 # Never probe a catalogue this installer does not own: without a manifest row it
 # was here before us, may be malformed, and may not even be a free-model report.
-cat_recorded="$(grep -F "$CATALOGUE " "$MANIFEST" 2>/dev/null | head -1 | sed 's/.*sha256://')" || true
+cat_recorded="$(manifest_hash "$CATALOGUE")"
 cat_current="$(sha256sum "$CATALOGUE" 2>/dev/null | cut -d' ' -f1)" || true
 if [ -z "$cat_recorded" ] || [ "$cat_recorded" != "$cat_current" ]; then
     # No manifest row, or the file changed since we recorded it: it is not ours
@@ -344,7 +363,7 @@ fi
 # A pre-existing state file is never replaced by a scheduled sweep.
 if [ -e "$STATE_FILE" ] || [ -L "$STATE_FILE" ]; then
     # Overwrite only when the content is unchanged since we recorded it.
-    recorded="$(grep -F "$STATE_FILE " "$MANIFEST" 2>/dev/null | head -1 | sed 's/.*sha256://')" || true
+    recorded="$(manifest_hash "$STATE_FILE")"
     current="$(sha256sum "$STATE_FILE" 2>/dev/null | cut -d' ' -f1)" || true
     if [ -z "$recorded" ] || [ "$recorded" != "$current" ]; then
         echo "warning: $STATE_FILE is not ours or was modified; not overwriting" >&2
@@ -362,7 +381,7 @@ fi
 # Re-check ownership after the sweep: the state file may have been created or
 # edited while the probe ran, and it must not be overwritten then.
 if [ -e "$STATE_FILE" ] || [ -L "$STATE_FILE" ]; then
-    recorded_now="$(grep -F "$STATE_FILE " "$MANIFEST" 2>/dev/null | head -1 | sed 's/.*sha256://')" || true
+    recorded_now="$(manifest_hash "$STATE_FILE")"
     current_now="$(sha256sum "$STATE_FILE" 2>/dev/null | cut -d' ' -f1)" || true
     if [ -z "$recorded_now" ] || [ "$recorded_now" != "$current_now" ]; then
         echo "warning: $STATE_FILE changed during the sweep; not overwriting" >&2
@@ -395,7 +414,7 @@ fi
 rm -f "$PROBE_TMP"
 # Record or refresh the state file's hash so uninstall can verify it.
 tmp_manifest="$(mktemp "$STATE_DIR/manifest.XXXXXX")"
-if grep -qF "$STATE_FILE " "$MANIFEST" 2>/dev/null; then
+if manifest_has "$STATE_FILE"; then
     awk -v old="$STATE_FILE sha256:" -v new="$STATE_FILE sha256:$state_hash" '
         index($0, old) == 1 { print new; next }
         { print }
