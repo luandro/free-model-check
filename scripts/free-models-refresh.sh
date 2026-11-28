@@ -131,6 +131,31 @@ if [ -z "$fd_id" ] || [ -z "$path_id" ] || [ "$fd_id" != "$path_id" ]; then
     echo "lock handoff invalid: fd 9 does not match $LOCK_FILE" >&2
     exit 1
 fi
+# Prove the lock is actually held, not just that fd 9 names the lock file: a
+# NON-BLOCKING exclusive flock on a fresh independent fd to the same path must
+# fail (EWOULDBLOCK) because our fd 9 holds it. If that probe flock SUCCEEDS,
+# nobody holds the lock and the handoff is fake. Best-effort: skipped when no
+# flock binary is available (the handoff check above is still enforced).
+if [ -x /usr/bin/flock ]; then
+    FLOCK_BIN=/usr/bin/flock
+else
+    FLOCK_BIN="$(command -v flock 2>/dev/null || true)"
+fi
+if [ -n "$FLOCK_BIN" ]; then
+    # Read-only probe fd (flock LOCK_EX is valid on a read-only descriptor, as
+    # the helper's own O_RDONLY lock shows). The fd is closed again so it never
+    # leaks past this check.
+    exec {probe_fd}<"$LOCK_FILE"
+    set +e
+    "$FLOCK_BIN" -n "$probe_fd"
+    probe_rc=$?
+    set -e
+    exec {probe_fd}<&-
+    if [ "$probe_rc" -eq 0 ]; then
+        echo "lock not held: fd 9 names $LOCK_FILE but a fresh flock succeeded" >&2
+        exit 1
+    fi
+fi
 # fd 9 is the exclusive lock, held for the lifetime of this process.
 
 # 4. Installation-state check.

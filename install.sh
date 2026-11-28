@@ -71,6 +71,23 @@ acquire_lock() {
         if [[ -z "$fd_id" || -z "$path_id" || "$fd_id" != "$path_id" ]]; then
             die "lock handoff invalid: fd 9 does not match $lock" 1
         fi
+        # Best-effort proof that a flock is actually held on the lock: a second,
+        # independent open must fail to take it. If the non-blocking exclusive
+        # flock SUCCEEDS, nobody holds the lock and the fd-9 handoff is fake.
+        # EWOULDBLOCK (the expected case, our fd 9 holds it) is fine. Skipped
+        # entirely when the flock binary is unavailable, and the probe fd is
+        # never leaked (the flock utility opens and closes its own).
+        local flock_bin=""
+        if [[ -x /usr/bin/flock ]]; then
+            flock_bin=/usr/bin/flock
+        elif command -v flock >/dev/null 2>&1; then
+            flock_bin="$(command -v flock)"
+        fi
+        if [[ -n "$flock_bin" ]]; then
+            if "$flock_bin" -n "$lock" true 2>/dev/null; then
+                die "lock handoff invalid: no flock held on $lock" 1
+            fi
+        fi
         return 0
     fi
     if [[ ! -f "$LOCK_HELPER" ]]; then
@@ -82,17 +99,20 @@ acquire_lock() {
 
 # Replaced by part 3; present now so --uninstall is not silently ignored.
 do_uninstall() {
+    # Bail out before touching the filesystem: a bare --uninstall on a machine
+    # that never installed must not create STATE_DIR or refresh.lock. The lock
+    # and the state dir are only set up once we know there is a manifest.
+    if [[ ! -f "$MANIFEST" ]]; then
+        printf 'nothing to uninstall\n'
+        return 0
+    fi
+
     mkdir -p "$STATE_DIR"
     chmod 700 "$STATE_DIR" 2>/dev/null || true
 
     # Acquire the lock through the hardened helper (O_NOFOLLOW|O_NONBLOCK open,
     # regular-file check, bounded flock), same as the install path.
     acquire_lock "$STATE_DIR/refresh.lock" 120
-
-    if [[ ! -f "$MANIFEST" ]]; then
-        printf 'nothing to uninstall\n'
-        return 0
-    fi
 
     local -a units=()
     local -a unit_hashes=()
@@ -193,6 +213,9 @@ do_uninstall() {
         i=$((i + 1))
     done
 
+    # The unit files are gone now: tell systemd so it drops the stale units.
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+
     i=0
     while [[ $i -lt ${#files[@]} ]]; do
         local path="${files[i]}"
@@ -270,11 +293,22 @@ do_uninstall() {
                 if [[ "$block_hash" == "$agents_md_block_sha" ]]; then
                     local tmp_agents
                     tmp_agents="$(mktemp "$STATE_DIR/AGENTS.md.XXXXXX")"
+                    # The append path writes a blank line before the begin
+                    # marker; strip that same single blank line here so repeated
+                    # install/uninstall cycles do not accumulate blank lines. A
+                    # one-line buffer lets us drop the blank only when it is the
+                    # line immediately preceding the begin marker.
                     awk -v begin="$begin_mark" -v end="$end_mark" '
-                        $0 == begin { skipping=1; next }
-                        $0 == end   { skipping=0; next }
+                        function flush() { if (have) { print buf; have = 0 } }
+                        $0 == begin {
+                            if (have && buf == "") { have = 0 } else { flush() }
+                            skipping = 1
+                            next
+                        }
+                        $0 == end   { skipping = 0; next }
                         skipping    { next }
-                        { print }
+                        { flush(); buf = $0; have = 1 }
+                        END { flush() }
                     ' "$agents_md_path" >"$tmp_agents"
                     # Preserve the original mode across the atomic mv (mktemp is 0600).
                     local agents_mode
@@ -337,6 +371,26 @@ do_uninstall() {
             rm -rf "$stage"
         fi
     fi
+    # Clean leftover scratch this installer owns. Be conservative: only remove
+    # a stale per-pid staging dir when it is empty, and only remove a stale
+    # temp file when it is a plain non-symlink regular file. No broad glob
+    # delete; every candidate is guarded with -f/-d and ! -L.
+    local stale
+    for stale in "$STATE_DIR"/staging-*; do
+        [[ -d "$stale" && ! -L "$stale" ]] || continue
+        # Match only staging-<pid> (all-digit suffix): a name like
+        # staging-bootstrap or staging-1x is not a per-pid scratch dir.
+        [[ "${stale##*/}" =~ ^staging-[0-9]+$ ]] || continue
+        # Only an empty staging-<pid> dir is ours to drop; a non-empty one may
+        # hold a crashed run's output, which is not safe to discard here.
+        if [[ -z "$(ls -A "$stale" 2>/dev/null)" ]]; then
+            rmdir "$stale"
+        fi
+    done
+    for stale in "$STATE_DIR"/manifest.* "$STATE_DIR"/block.* "$STATE_DIR"/AGENTS.md.*; do
+        [[ -f "$stale" && ! -L "$stale" ]] || continue
+        rm -f "$stale"
+    done
 
     printf 'Removed units:\n'
     for u in "${removed_units[@]}"; do printf '  %s\n' "$u"; done
@@ -604,6 +658,21 @@ for path in "${preflight_paths[@]}"; do
     fi
 done
 
+# Clear [complete] immediately after preflight, before any credential, script,
+# or unit is (re)written: a crash mid-install must not leave a mixed install
+# still marked complete, which would make the timers treat a partial install as
+# done. A re-install (plain or --update) must not inherit a stale marker.
+if [[ -f "$MANIFEST" ]] && grep -qxF '[complete]' "$MANIFEST"; then
+    # Rewrite the manifest without the [complete] section.
+    tmp_manifest="$(mktemp "$STATE_DIR/manifest.XXXXXX")"
+    awk '
+        BEGIN { skip=0 }
+        /^\[complete\]/ { skip=1; next }
+        /^\[/ && skip { skip=0 }
+        !skip { print }
+    ' "$MANIFEST" >"$tmp_manifest" && mv "$tmp_manifest" "$MANIFEST"
+fi
+
 AGENTS_MD_PATH="$HOME/Dev/agent-harnesses/instructions/AGENTS.md"
 if [[ -L "$HOME/.claude/CLAUDE.md" ]]; then
     resolved="$(readlink -f "$HOME/.claude/CLAUDE.md" || true)"
@@ -715,21 +784,6 @@ RandomizedDelaySec=60
 WantedBy=timers.target
 EOF
 manifest_add "[units]" "free-models-probe.timer sha256:$(sha_of "$UNIT_DIR/free-models-probe.timer")"
-
-# Clear [complete] before step 8 whenever the manifest exists and has it: a
-# re-install (plain or --update) must not inherit a stale completion marker that
-# would make the timers treat a partial install as complete. manifest_add would
-# also dedup the row now, but clearing it here keeps the window clean.
-if [[ -f "$MANIFEST" ]] && grep -qxF '[complete]' "$MANIFEST"; then
-    # Rewrite the manifest without the [complete] section.
-    tmp_manifest="$(mktemp "$STATE_DIR/manifest.XXXXXX")"
-    awk '
-        BEGIN { skip=0 }
-        /^\[complete\]/ { skip=1; next }
-        /^\[/ && skip { skip=0 }
-        !skip { print }
-    ' "$MANIFEST" >"$tmp_manifest" && mv "$tmp_manifest" "$MANIFEST"
-fi
 
 # Step 8: Skill symlink
 mkdir -p "$HOME/.agents/skills"
@@ -999,6 +1053,23 @@ publish_catalogue() {
 # rejected a non-empty staging dir, so this is a plain mkdir.
 STAGE="$STATE_DIR/staging-bootstrap"
 mkdir -p "$STAGE"
+# R6: preflight proved the staging dir started empty, so this run owns it and
+# everything in it is ours. Install an EXIT trap that, on failure, removes only
+# the free_models* files this run wrote so a failed bootstrap does not leave a
+# non-empty staging dir that would make the NEXT --update's preflight refuse it
+# forever. Only plain regular files are removed (never a symlink); the dir is
+# dropped only when empty of foreign files (rmdir enforces that). The trap is
+# cleared on the success path, where the dir is already rm -rf'd.
+cleanup_staging_on_failure() {
+    local f
+    for f in "$STAGE"/free_models*; do
+        if [[ -f "$f" && ! -L "$f" ]]; then
+            rm -f "$f"
+        fi
+    done
+    rmdir "$STAGE" 2>/dev/null || true
+}
+trap cleanup_staging_on_failure EXIT
 stage_ready=0
 if [[ $stage_ready -eq 0 ]]; then
     # On --update with an owned, unchanged catalogue there is nothing to rebuild:
@@ -1049,6 +1120,7 @@ if [[ $CATALOGUE_PUBLISHED -ne 1 ]]; then
     # state alone rather than probing a catalogue this install does not own.
     printf 'WARNING: no catalogue published by this run; skipping the bootstrap probe\n' >&2
     rm -rf "$STAGE"
+    trap - EXIT
     stage_ready=0
 else
     # Probe to a staging path first: a pre-existing state file must not be
@@ -1102,6 +1174,7 @@ else
         fi
     fi
     rm -rf "$STAGE"
+    trap - EXIT
 fi
 
 # Step 11: Timers
