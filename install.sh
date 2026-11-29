@@ -273,9 +273,9 @@ do_uninstall() {
             local begin_mark='<!-- free-models-junior:begin -->'
             local end_mark='<!-- free-models-junior:end -->'
             local begin_count
-            begin_count=$(grep -cF "$begin_mark" "$agents_md_path" 2>/dev/null | head -1) || true
+            begin_count=$(grep -cxF "$begin_mark" "$agents_md_path" 2>/dev/null | head -1) || true
             begin_count="${begin_count:-0}"
-            end_count=$(grep -cF "$end_mark" "$agents_md_path" 2>/dev/null | head -1) || true
+            end_count=$(grep -cxF "$end_mark" "$agents_md_path" 2>/dev/null | head -1) || true
             end_count="${end_count:-0}"
 
             if [[ $begin_count -eq 1 && $end_count -eq 1 ]]; then
@@ -312,7 +312,7 @@ do_uninstall() {
                     ' "$agents_md_path" >"$tmp_agents"
                     # Preserve the original mode across the atomic mv (mktemp is 0600).
                     local agents_mode
-                    agents_mode="$(stat -c '%a' "$agents_md_path" 2>/dev/null || true)"
+                    agents_mode="$(stat -Lc '%a' "$agents_md_path" 2>/dev/null || true)"
                     mv "$tmp_agents" "$agents_md_path"
                     [[ -n "$agents_mode" ]] && chmod "$agents_mode" "$agents_md_path" 2>/dev/null || true
                     agents_md_removed=1
@@ -424,7 +424,11 @@ manifest_add() {
     # delete unrelated rows. A row that is just the key (no trailing space, as
     # the [complete] "1" row is) is matched whole-line so it dedups against
     # itself instead of accumulating duplicates.
-    local key="${line%% *}"
+    # Extract the complete path: split off the " sha256:" / " symlink:" metadata
+    # rather than the first space, so a STATE_DIR containing spaces is not
+    # truncated and does not cause other paths' ownership rows to be dropped.
+    local key="${line%% sha256:*}"
+    key="${key%% symlink:*}"
     awk -v key="$key" '
         $0 == key { next }
         index($0, key " ") == 1 { next }
@@ -549,6 +553,11 @@ AA_API_KEY=""
 OPENROUTER_API_KEY=""
 while IFS='=' read -r key value; do
     [[ -z "$key" || "$key" =~ ^[[:space:]]*# ]] && continue
+    # Trim surrounding whitespace before stripping "export ": an indented
+    # "  export KEY=..." would otherwise leave "exportKEY" after the prefix
+    # removal and the credential would be ignored.
+    key="${key#"${key%%[![:space:]]*}"}"
+    key="${key%"${key##*[![:space:]]}"}"
     key="${key#export }"
     key="${key//[[:space:]]/}"
     value="${value%$'\r'}"
@@ -678,7 +687,13 @@ if [[ -L "$HOME/.claude/CLAUDE.md" ]]; then
     resolved="$(readlink -f "$HOME/.claude/CLAUDE.md" || true)"
     [[ -n "$resolved" ]] && AGENTS_MD_PATH="$resolved"
 fi
-[[ -e "$AGENTS_MD_PATH" ]] || die "AGENTS.md not found at $AGENTS_MD_PATH"
+[[ -e "$AGENTS_MD_PATH" ]] || {
+    if [[ $HARNESS_INTEGRATION -eq 1 ]]; then
+        die "AGENTS.md not found at $AGENTS_MD_PATH"
+    fi
+    # With harness integration disabled the file is never touched, so its
+    # absence must not block installing the scripts, units, and bootstrap.
+}
 
 # Step 5: Credentials
 CRED_FILE="$STATE_DIR/free-models.env"
@@ -836,8 +851,8 @@ if [[ $HARNESS_INTEGRATION -eq 1 ]]; then
     AGENTS_BODY="For free coding models, read \`${STATE_DIR}/free_models_junior.json\` and use the \`free-models-junior\` skill to delegate junior tasks."
     # Count marker occurrences. grep -c prints 0 and exits 1 on no match, which
     # under `set -e` would abort the install; the `|| true` keeps it benign.
-    begin_count=$(grep -cF "$BEGIN_MARK" "$AGENTS_MD_PATH" 2>/dev/null | head -1) || true
-    end_count=$(grep -cF "$END_MARK" "$AGENTS_MD_PATH" 2>/dev/null | head -1) || true
+    begin_count=$(grep -cxF "$BEGIN_MARK" "$AGENTS_MD_PATH" 2>/dev/null | head -1) || true
+    end_count=$(grep -cxF "$END_MARK" "$AGENTS_MD_PATH" 2>/dev/null | head -1) || true
     begin_count="${begin_count:-0}"
     end_count="${end_count:-0}"
     # True only when this installer created the block. A pre-existing block is
@@ -874,7 +889,7 @@ if [[ $HARNESS_INTEGRATION -eq 1 ]]; then
                 ' "$AGENTS_MD_PATH" >"$tmp_agents"
                 # mktemp creates 0600; restore the original mode so the shared
                 # instructions file keeps its permissions across the atomic mv.
-                agents_mode="$(stat -c '%a' "$AGENTS_MD_PATH" 2>/dev/null || true)"
+                agents_mode="$(stat -Lc '%a' "$AGENTS_MD_PATH" 2>/dev/null || true)"
                 mv "$tmp_agents" "$AGENTS_MD_PATH"
                 [[ -n "$agents_mode" ]] && chmod "$agents_mode" "$AGENTS_MD_PATH" 2>/dev/null || true
                 agents_block_owned=1
@@ -1078,15 +1093,42 @@ if [[ $stage_ready -eq 0 ]]; then
     # Anchored lookup (a row that starts with "<path> sha256:"), so a row for a
     # different path merely ending in the catalogue path cannot authorize it.
     cat_recorded="$(awk -v p="$STATE_DIR/free_models.json sha256:" 'index($0, p) == 1 { sub(/.*sha256:/, ""); print; exit }' "$MANIFEST" 2>/dev/null)" || true
-    cat_current="$(sha256sum "$STATE_DIR/free_models.json" 2>/dev/null | cut -d' ' -f1)" || true
+    # Only hash the catalogue when --update is set and the path is a plain,
+    # non-symlink regular file: a FIFO or other special file would block in
+    # open() and hang the installer before the filter timeout. A missing or
+    # special file simply falls through to the filter as before.
+    cat_current=""
+    if [[ $DO_UPDATE -eq 1 && -f "$STATE_DIR/free_models.json" && ! -L "$STATE_DIR/free_models.json" ]]; then
+        cat_current="$(sha256sum "$STATE_DIR/free_models.json" 2>/dev/null | cut -d' ' -f1)" || true
+    fi
     # Require a plain file (not a symlink whose target happens to match) and a
     # matching recorded digest before trusting the existing catalogue.
     if [[ $DO_UPDATE -eq 1 && -n "$cat_recorded" && "$cat_recorded" == "$cat_current" \
           && -f "$STATE_DIR/free_models.json" && ! -L "$STATE_DIR/free_models.json" ]]; then
-        printf 'NOTE: catalogue already owned and unchanged; skipping the filter\n' >&2
-        CATALOGUE_PUBLISHED=1
-        cat_published_hash="$cat_recorded"
-        stage_ready=1
+        # Reuse only a catalogue that also passes the probe's freshness gate:
+        # summary.generated_unix present, not in the future, and no older than
+        # the probe's six-hour limit. A stale owned catalogue falls through to
+        # the filter so --update actually repairs it.
+        if python3 - "$STATE_DIR/free_models.json" <<'PY'
+import json, sys, time
+with open(sys.argv[1]) as handle:
+    data = json.load(handle)
+summary = data.get("summary")
+if not isinstance(summary, dict):
+    raise SystemExit(1)
+generated = summary.get("generated_unix")
+if isinstance(generated, bool) or not isinstance(generated, (int, float)):
+    raise SystemExit(1)
+now = time.time()
+if generated > now or (now - generated) > 6 * 3600:
+    raise SystemExit(1)
+PY
+        then
+            printf 'NOTE: catalogue already owned, unchanged, and fresh; skipping the filter\n' >&2
+            CATALOGUE_PUBLISHED=1
+            cat_published_hash="$cat_recorded"
+            stage_ready=1
+        fi
     fi
 fi
 if [[ $stage_ready -eq 0 ]]; then

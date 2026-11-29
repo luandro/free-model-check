@@ -35,7 +35,7 @@ refreshed automatically by systemd timers. `STATE_DIR` below defaults to `~/.sof
    ```
    - Pass the brief as ONE argument; never shell-interpolate untrusted text into the command line
    - If the CLI is missing or the model is unknown (check with `opencode models`), pick the next candidate
-   - A route proven by the HTTP probe is not proof that opencode can reach that provider: `available: true` means the provider answered, not that a local provider is configured. If opencode has no provider for `best_available_route.provider`, skip the model
+   - A route proven by the HTTP probe is not proof that opencode can reach that provider: `available: true` means the provider answered, not that a local provider is configured. If opencode has no provider for `best_available_route.provider`, try the model's other eligible routes before giving up: walk `routes[]` for entries with `available: true` and a `last_probed` younger than 2 hours whose `provider` opencode does have, and delegate through the first such route. Skip the model only when no eligible configured route remains
 6. Review: read the diff yourself and check it against the stated acceptance criteria. A free-model junior is unproven — never merge unreviewed output.
 
 ## State file fields
@@ -61,6 +61,11 @@ refreshed automatically by systemd timers. `STATE_DIR` below defaults to `~/.sof
   `systemctl --user start free-models-refresh.service`, or wait for the next
   30-minute probe. Do not run `~/.software-factory/free-models-refresh.sh`
   directly: the installed copy expects `STATE_DIR` from its systemd unit.
+- If the catalogue is unowned (a `free_models.json` that predates installation, which bootstrap preserves and refresh refuses to overwrite or probe — the run exits non-zero and the file is never usable), back it up, remove the conflicting copy, then reinstall so bootstrap can create usable state:
+  ```bash
+  mv "$STATE_DIR/free_models.json" "$STATE_DIR/free_models.json.bak"
+  # then re-run the installer so bootstrap regenerates the catalogue
+  ```
 - Do not edit the state file.
 - A one-token probe proves reachability, not coding quality.
 - Paths: state `STATE_DIR/free_models_junior.json`, catalogue `STATE_DIR/free_models.json`, lock `STATE_DIR/refresh.lock`, wrapper `STATE_DIR/free-models-refresh.sh` (STATE_DIR defaults to `~/.software-factory`).

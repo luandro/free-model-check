@@ -1086,8 +1086,18 @@ def failed_probe(
     return probe_result(None, None, first_line(err, secrets) or fallback)
 
 
-def probe_in_child(request: dict[str, Any], deadline: float) -> dict[str, Any]:
-    """Run one probe in its own process group and return its classification."""
+def probe_in_child(request: dict[str, Any], deadline: float,
+                   request_timeout: float) -> dict[str, Any]:
+    """Run one probe in its own process group and return its classification.
+
+    The parent's wait is bounded by the earlier of the sweep deadline and a
+    per-request monotonic deadline (``request_timeout`` plus a small grace for
+    teardown). urllib's timeout limits each blocking socket operation, not the
+    whole ``response.read()``, so a server that trickles bytes could otherwise
+    hold the parent until the sweep deadline and starve every later route. A
+    request that overruns its own timeout is terminated and reported as a
+    request timeout; the sweep then continues with the next route.
+    """
     if deadline - time.monotonic() <= 0.0:
         return probe_result(None, None, "sweep deadline")
     ready_r, ready_w = os.pipe()
@@ -1107,9 +1117,17 @@ def probe_in_child(request: dict[str, Any], deadline: float) -> dict[str, Any]:
         ready_deadline = min(deadline, time.monotonic() + READY_WAIT_SECONDS)
         if not wait_for_ready(ready_r, ready_deadline):
             return failed_probe(child, "probe did not start", secrets=child_secrets(request))
-        out, err, finished = read_streams(child, deadline)
+        # Cap the wait at the earlier of the sweep deadline and this request's
+        # own deadline. A slow body that dribbles bytes must not consume the
+        # whole sweep budget and starve later routes.
+        request_deadline = min(
+            deadline, time.monotonic() + request_timeout + KILL_GRACE_SECONDS
+        )
+        out, err, finished = read_streams(child, request_deadline)
         if not finished:
-            return failed_probe(child, "sweep deadline", secrets=child_secrets(request))
+            timed_out = request_deadline < deadline
+            reason = "request timeout" if timed_out else "sweep deadline"
+            return failed_probe(child, reason, secrets=child_secrets(request))
         reap_child(child)
         return parse_probe_output(out, err, child_secrets(request))
     finally:
@@ -1163,7 +1181,7 @@ def probe_routes(
             elif time.monotonic() >= deadline:
                 entry["error"] = "sweep deadline"
             else:
-                entry.update(probe_in_child(request or {}, deadline))
+                entry.update(probe_in_child(request or {}, deadline, request_timeout))
                 entry["last_probed"] = utc_timestamp()
                 probed += 1
         if verbose:
