@@ -603,12 +603,18 @@ fi
 acquire_lock "$STATE_DIR/refresh.lock" 120
 
 # Step 4: Preflight
+# Preflight checks the recorded parent directories as well as their children:
+# the skill directories are owned artifacts (recorded as "symlink:dir"), and a
+# symlinked one would let the child SKILL.md check pass straight through it, so
+# the later "install" would write through the symlink into another directory.
 preflight_paths=(
     "$STATE_DIR/free-models.env"
     "$STATE_DIR/free-models-probe.py"
     "$STATE_DIR/free-models-refresh.sh"
     "$STATE_DIR/free-models-lock.py"
     "$STATE_DIR/free_model_filter.py"
+    "$STATE_DIR/skills"
+    "$STATE_DIR/skills/free-models-junior"
     "$STATE_DIR/skills/free-models-junior/SKILL.md"
     "$HOME/.config/systemd/user/free-models-refresh.service"
     "$HOME/.config/systemd/user/free-models-refresh.timer"
