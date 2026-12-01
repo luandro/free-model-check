@@ -39,6 +39,26 @@ EOF
 
 sha_of() { sha256sum "$1" | cut -d' ' -f1; }
 
+# Publish a file by replacing its directory entry instead of writing through
+# the existing inode. A destination that is a hard link to an unrelated file
+# shares that inode, so an in-place write ("cat >", ": >") truncates the other
+# file as well; replacing the entry leaves the other link untouched. It also
+# makes the write atomic, so a crash cannot leave a half-written file behind.
+# Usage: publish_file <dest> <mode>   (content on stdin)
+publish_file() {
+    local dest="$1" mode="$2" tmp
+    tmp="$(mktemp "$(dirname "$dest")/.publish.XXXXXX")"
+    if ! cat >"$tmp"; then
+        rm -f "$tmp"
+        die "failed to write $dest" 1
+    fi
+    if ! chmod "$mode" "$tmp"; then
+        rm -f "$tmp"
+        die "failed to set permissions on $dest" 1
+    fi
+    mv -f "$tmp" "$dest"
+}
+
 # Anchored manifest lookups (a row is "<path> sha256:<hash>"): anchor to the
 # line start and the " sha256:" separator so a path that is a substring of
 # another cannot match, consistent with the anchored awk recording.
@@ -603,12 +623,18 @@ fi
 acquire_lock "$STATE_DIR/refresh.lock" 120
 
 # Step 4: Preflight
+# Preflight checks the recorded parent directories as well as their children:
+# the skill directories are owned artifacts (recorded as "symlink:dir"), and a
+# symlinked one would let the child SKILL.md check pass straight through it, so
+# the later "install" would write through the symlink into another directory.
 preflight_paths=(
     "$STATE_DIR/free-models.env"
     "$STATE_DIR/free-models-probe.py"
     "$STATE_DIR/free-models-refresh.sh"
     "$STATE_DIR/free-models-lock.py"
     "$STATE_DIR/free_model_filter.py"
+    "$STATE_DIR/skills"
+    "$STATE_DIR/skills/free-models-junior"
     "$STATE_DIR/skills/free-models-junior/SKILL.md"
     "$HOME/.config/systemd/user/free-models-refresh.service"
     "$HOME/.config/systemd/user/free-models-refresh.timer"
@@ -628,20 +654,32 @@ manifest_rows() {
 }
 
 declare -A owned=()
+declare -A owned_meta=()
 if [[ -f "$MANIFEST" ]]; then
     # [files] rows hold absolute paths; [units] rows hold bare unit names, so
-    # each is normalised to the path preflight compares against.
+    # each is normalised to the path preflight compares against. The metadata
+    # after the path (sha256: / symlink:) is kept so preflight can re-verify
+    # that the artifact on disk is still the one this installer wrote.
     while IFS= read -r line; do
         [[ "$line" == /* ]] || continue
         path="${line%% sha256:*}"
         path="${path%% symlink:*}"
         owned["$path"]=1
+        if [[ "$line" == *" sha256:"* ]]; then
+            owned_meta["$path"]="sha256:${line##* sha256:}"
+        elif [[ "$line" == *" symlink:"* ]]; then
+            owned_meta["$path"]="symlink:${line##* symlink:}"
+        fi
     done < <(manifest_rows files)
     while IFS= read -r line; do
         [[ -n "$line" ]] || continue
         unit_name="${line%% *}"
         [[ "$unit_name" == *.service || "$unit_name" == *.timer ]] || continue
-        owned["$HOME/.config/systemd/user/$unit_name"]=1
+        unit_path="$HOME/.config/systemd/user/$unit_name"
+        owned["$unit_path"]=1
+        if [[ "$line" == *" sha256:"* ]]; then
+            owned_meta["$unit_path"]="sha256:${line##* sha256:}"
+        fi
     done < <(manifest_rows units)
 fi
 
@@ -663,6 +701,42 @@ fi
 for path in "${preflight_paths[@]}"; do
     if [[ -e "$path" || -L "$path" ]]; then
         [[ -n "${owned[$path]:-}" ]] || die "refusing to overwrite $path (not owned by this installer)"
+        # Ownership is necessary but not sufficient: a path this installer once
+        # wrote can be swapped for a symlink (or edited) behind its back, and
+        # the writes below (cat >, install) would follow that symlink and clobber
+        # an unrelated file. Re-verify the artifact's type and hash against the
+        # manifest, exactly as uninstall does, so a diverged path fails closed.
+        meta="${owned_meta[$path]:-}"
+        case "$meta" in
+            sha256:*)
+                if [[ ! -f "$path" || -L "$path" ]]; then
+                    die "refusing to overwrite $path (type changed since install; not a regular file)"
+                fi
+                if [[ "$(sha_of "$path")" != "${meta#sha256:}" ]]; then
+                    # Deliberately fatal even under --update: the artifact was
+                    # modified after install, so its bytes are no longer the ones
+                    # this installer wrote. It may also be a hard link to an
+                    # unrelated file, and "cat >" would truncate that file's
+                    # inode. The safe repair is to remove or restore the file
+                    # and re-run, not to overwrite it blindly.
+                    die "refusing to overwrite $path (modified since install; remove or restore it, then re-run)"
+                fi
+                ;;
+            symlink:dir)
+                if [[ ! -d "$path" || -L "$path" ]]; then
+                    die "refusing to overwrite $path (type changed since install; not a directory)"
+                fi
+                ;;
+            symlink:*)
+                if [[ ! -L "$path" ]]; then
+                    die "refusing to overwrite $path (type changed since install; not a symlink)"
+                fi
+                ;;
+            *)
+                # No recorded metadata (e.g. a legacy manifest): fall back to the
+                # ownership check alone rather than blocking a legitimate update.
+                ;;
+        esac
         [[ $DO_UPDATE -eq 1 ]] || die "refusing to overwrite $path (use --update)"
     fi
 done
@@ -699,17 +773,24 @@ fi
 CRED_FILE="$STATE_DIR/free-models.env"
 # Never write the API key through a symlink swapped in at the credential path.
 [[ -L "$CRED_FILE" ]] && die "$CRED_FILE is a symlink; refusing to write credentials through it" 1
-( umask 077; : >"$CRED_FILE" )   # create 0600 from the first write
-cat >"$CRED_FILE" <<EOF
-AA_API_KEY=$AA_API_KEY
-EOF
-if [[ -n "$OPENROUTER_API_KEY" ]]; then
-    printf 'OPENROUTER_API_KEY=%s\n' "$OPENROUTER_API_KEY" >>"$CRED_FILE"
-else
-    printf 'WARNING: OPENROUTER_API_KEY absent from .env\n' >&2
+# Write to a temporary file and replace the entry: an in-place write would
+# truncate the inode, and a destination that is a hard link to an unrelated
+# file shares that inode, so the secret would be written into that file too.
+CRED_TMP="$(mktemp "$STATE_DIR/.free-models.env.XXXXXX")"
+if ! {
+    printf 'AA_API_KEY=%s\n' "$AA_API_KEY"
+    if [[ -n "$OPENROUTER_API_KEY" ]]; then
+        printf 'OPENROUTER_API_KEY=%s\n' "$OPENROUTER_API_KEY"
+    else
+        printf 'WARNING: OPENROUTER_API_KEY absent from .env\n' >&2
+    fi
+    printf 'OPENCODE_BIN=%s\n' "$OPENCODE_BIN"
+} >"$CRED_TMP"; then
+    rm -f "$CRED_TMP"
+    die "failed to write $CRED_FILE" 1
 fi
-printf 'OPENCODE_BIN=%s\n' "$OPENCODE_BIN" >>"$CRED_FILE"
-chmod 600 "$CRED_FILE" 2>/dev/null || true
+chmod 600 "$CRED_TMP" 2>/dev/null || true
+mv -f "$CRED_TMP" "$CRED_FILE"
 manifest_add "[files]" "$CRED_FILE sha256:$(sha_of "$CRED_FILE")"
 
 # Step 6: Install scripts
@@ -737,7 +818,7 @@ manifest_add "[files]" "$STATE_DIR/skills symlink:dir"
 UNIT_DIR="$HOME/.config/systemd/user"
 mkdir -p "$UNIT_DIR"
 
-cat >"$UNIT_DIR/free-models-refresh.service" <<EOF
+publish_file "$UNIT_DIR/free-models-refresh.service" 644 <<EOF
 [Unit]
 Description=Refresh free model catalogue and rebuild the junior state file
 After=network-online.target
@@ -756,7 +837,7 @@ TimeoutStartSec=1800
 EOF
 manifest_add "[units]" "free-models-refresh.service sha256:$(sha_of "$UNIT_DIR/free-models-refresh.service")"
 
-cat >"$UNIT_DIR/free-models-refresh.timer" <<EOF
+publish_file "$UNIT_DIR/free-models-refresh.timer" 644 <<EOF
 [Unit]
 Description=Refresh free model catalogue ($INTERVAL_REFRESH)
 
@@ -770,7 +851,7 @@ WantedBy=timers.target
 EOF
 manifest_add "[units]" "free-models-refresh.timer sha256:$(sha_of "$UNIT_DIR/free-models-refresh.timer")"
 
-cat >"$UNIT_DIR/free-models-probe.service" <<EOF
+publish_file "$UNIT_DIR/free-models-probe.service" 644 <<EOF
 [Unit]
 Description=Probe free model availability
 After=network-online.target
@@ -786,7 +867,7 @@ TimeoutStartSec=1800
 EOF
 manifest_add "[units]" "free-models-probe.service sha256:$(sha_of "$UNIT_DIR/free-models-probe.service")"
 
-cat >"$UNIT_DIR/free-models-probe.timer" <<EOF
+publish_file "$UNIT_DIR/free-models-probe.timer" 644 <<EOF
 [Unit]
 Description=Probe free model availability ($INTERVAL_PROBE)
 
