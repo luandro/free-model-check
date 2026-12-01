@@ -39,6 +39,26 @@ EOF
 
 sha_of() { sha256sum "$1" | cut -d' ' -f1; }
 
+# Publish a file by replacing its directory entry instead of writing through
+# the existing inode. A destination that is a hard link to an unrelated file
+# shares that inode, so an in-place write ("cat >", ": >") truncates the other
+# file as well; replacing the entry leaves the other link untouched. It also
+# makes the write atomic, so a crash cannot leave a half-written file behind.
+# Usage: publish_file <dest> <mode>   (content on stdin)
+publish_file() {
+    local dest="$1" mode="$2" tmp
+    tmp="$(mktemp "$(dirname "$dest")/.publish.XXXXXX")"
+    if ! cat >"$tmp"; then
+        rm -f "$tmp"
+        die "failed to write $dest" 1
+    fi
+    if ! chmod "$mode" "$tmp"; then
+        rm -f "$tmp"
+        die "failed to set permissions on $dest" 1
+    fi
+    mv -f "$tmp" "$dest"
+}
+
 # Anchored manifest lookups (a row is "<path> sha256:<hash>"): anchor to the
 # line start and the " sha256:" separator so a path that is a substring of
 # another cannot match, consistent with the anchored awk recording.
@@ -753,17 +773,24 @@ fi
 CRED_FILE="$STATE_DIR/free-models.env"
 # Never write the API key through a symlink swapped in at the credential path.
 [[ -L "$CRED_FILE" ]] && die "$CRED_FILE is a symlink; refusing to write credentials through it" 1
-( umask 077; : >"$CRED_FILE" )   # create 0600 from the first write
-cat >"$CRED_FILE" <<EOF
-AA_API_KEY=$AA_API_KEY
-EOF
-if [[ -n "$OPENROUTER_API_KEY" ]]; then
-    printf 'OPENROUTER_API_KEY=%s\n' "$OPENROUTER_API_KEY" >>"$CRED_FILE"
-else
-    printf 'WARNING: OPENROUTER_API_KEY absent from .env\n' >&2
+# Write to a temporary file and replace the entry: an in-place write would
+# truncate the inode, and a destination that is a hard link to an unrelated
+# file shares that inode, so the secret would be written into that file too.
+CRED_TMP="$(mktemp "$STATE_DIR/.free-models.env.XXXXXX")"
+if ! {
+    printf 'AA_API_KEY=%s\n' "$AA_API_KEY"
+    if [[ -n "$OPENROUTER_API_KEY" ]]; then
+        printf 'OPENROUTER_API_KEY=%s\n' "$OPENROUTER_API_KEY"
+    else
+        printf 'WARNING: OPENROUTER_API_KEY absent from .env\n' >&2
+    fi
+    printf 'OPENCODE_BIN=%s\n' "$OPENCODE_BIN"
+} >"$CRED_TMP"; then
+    rm -f "$CRED_TMP"
+    die "failed to write $CRED_FILE" 1
 fi
-printf 'OPENCODE_BIN=%s\n' "$OPENCODE_BIN" >>"$CRED_FILE"
-chmod 600 "$CRED_FILE" 2>/dev/null || true
+chmod 600 "$CRED_TMP" 2>/dev/null || true
+mv -f "$CRED_TMP" "$CRED_FILE"
 manifest_add "[files]" "$CRED_FILE sha256:$(sha_of "$CRED_FILE")"
 
 # Step 6: Install scripts
@@ -791,7 +818,7 @@ manifest_add "[files]" "$STATE_DIR/skills symlink:dir"
 UNIT_DIR="$HOME/.config/systemd/user"
 mkdir -p "$UNIT_DIR"
 
-cat >"$UNIT_DIR/free-models-refresh.service" <<EOF
+publish_file "$UNIT_DIR/free-models-refresh.service" 644 <<EOF
 [Unit]
 Description=Refresh free model catalogue and rebuild the junior state file
 After=network-online.target
@@ -810,7 +837,7 @@ TimeoutStartSec=1800
 EOF
 manifest_add "[units]" "free-models-refresh.service sha256:$(sha_of "$UNIT_DIR/free-models-refresh.service")"
 
-cat >"$UNIT_DIR/free-models-refresh.timer" <<EOF
+publish_file "$UNIT_DIR/free-models-refresh.timer" 644 <<EOF
 [Unit]
 Description=Refresh free model catalogue ($INTERVAL_REFRESH)
 
@@ -824,7 +851,7 @@ WantedBy=timers.target
 EOF
 manifest_add "[units]" "free-models-refresh.timer sha256:$(sha_of "$UNIT_DIR/free-models-refresh.timer")"
 
-cat >"$UNIT_DIR/free-models-probe.service" <<EOF
+publish_file "$UNIT_DIR/free-models-probe.service" 644 <<EOF
 [Unit]
 Description=Probe free model availability
 After=network-online.target
@@ -840,7 +867,7 @@ TimeoutStartSec=1800
 EOF
 manifest_add "[units]" "free-models-probe.service sha256:$(sha_of "$UNIT_DIR/free-models-probe.service")"
 
-cat >"$UNIT_DIR/free-models-probe.timer" <<EOF
+publish_file "$UNIT_DIR/free-models-probe.timer" 644 <<EOF
 [Unit]
 Description=Probe free model availability ($INTERVAL_PROBE)
 
