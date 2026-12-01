@@ -628,20 +628,32 @@ manifest_rows() {
 }
 
 declare -A owned=()
+declare -A owned_meta=()
 if [[ -f "$MANIFEST" ]]; then
     # [files] rows hold absolute paths; [units] rows hold bare unit names, so
-    # each is normalised to the path preflight compares against.
+    # each is normalised to the path preflight compares against. The metadata
+    # after the path (sha256: / symlink:) is kept so preflight can re-verify
+    # that the artifact on disk is still the one this installer wrote.
     while IFS= read -r line; do
         [[ "$line" == /* ]] || continue
         path="${line%% sha256:*}"
         path="${path%% symlink:*}"
         owned["$path"]=1
+        if [[ "$line" == *" sha256:"* ]]; then
+            owned_meta["$path"]="sha256:${line##* sha256:}"
+        elif [[ "$line" == *" symlink:"* ]]; then
+            owned_meta["$path"]="symlink:${line##* symlink:}"
+        fi
     done < <(manifest_rows files)
     while IFS= read -r line; do
         [[ -n "$line" ]] || continue
         unit_name="${line%% *}"
         [[ "$unit_name" == *.service || "$unit_name" == *.timer ]] || continue
-        owned["$HOME/.config/systemd/user/$unit_name"]=1
+        unit_path="$HOME/.config/systemd/user/$unit_name"
+        owned["$unit_path"]=1
+        if [[ "$line" == *" sha256:"* ]]; then
+            owned_meta["$unit_path"]="sha256:${line##* sha256:}"
+        fi
     done < <(manifest_rows units)
 fi
 
@@ -663,6 +675,36 @@ fi
 for path in "${preflight_paths[@]}"; do
     if [[ -e "$path" || -L "$path" ]]; then
         [[ -n "${owned[$path]:-}" ]] || die "refusing to overwrite $path (not owned by this installer)"
+        # Ownership is necessary but not sufficient: a path this installer once
+        # wrote can be swapped for a symlink (or edited) behind its back, and
+        # the writes below (cat >, install) would follow that symlink and clobber
+        # an unrelated file. Re-verify the artifact's type and hash against the
+        # manifest, exactly as uninstall does, so a diverged path fails closed.
+        meta="${owned_meta[$path]:-}"
+        case "$meta" in
+            sha256:*)
+                if [[ ! -f "$path" || -L "$path" ]]; then
+                    die "refusing to overwrite $path (type changed since install; not a regular file)"
+                fi
+                if [[ "$(sha_of "$path")" != "${meta#sha256:}" ]]; then
+                    die "refusing to overwrite $path (hash changed since install; use --update after reconciling)"
+                fi
+                ;;
+            symlink:dir)
+                if [[ ! -d "$path" || -L "$path" ]]; then
+                    die "refusing to overwrite $path (type changed since install; not a directory)"
+                fi
+                ;;
+            symlink:*)
+                if [[ ! -L "$path" ]]; then
+                    die "refusing to overwrite $path (type changed since install; not a symlink)"
+                fi
+                ;;
+            *)
+                # No recorded metadata (e.g. a legacy manifest): fall back to the
+                # ownership check alone rather than blocking a legitimate update.
+                ;;
+        esac
         [[ $DO_UPDATE -eq 1 ]] || die "refusing to overwrite $path (use --update)"
     fi
 done
