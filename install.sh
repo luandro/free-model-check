@@ -693,7 +693,13 @@ for path in "${preflight_paths[@]}"; do
                     die "refusing to overwrite $path (type changed since install; not a regular file)"
                 fi
                 if [[ "$(sha_of "$path")" != "${meta#sha256:}" ]]; then
-                    die "refusing to overwrite $path (hash changed since install; use --update after reconciling)"
+                    # Deliberately fatal even under --update: the artifact was
+                    # modified after install, so its bytes are no longer the ones
+                    # this installer wrote. It may also be a hard link to an
+                    # unrelated file, and "cat >" would truncate that file's
+                    # inode. The safe repair is to remove or restore the file
+                    # and re-run, not to overwrite it blindly.
+                    die "refusing to overwrite $path (modified since install; remove or restore it, then re-run)"
                 fi
                 ;;
             symlink:dir)
