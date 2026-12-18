@@ -1,9 +1,9 @@
 {
   "summary": {
     "artificial_analysis_index_version": 5.0,
-    "aa_models_considered": 741,
-    "free_underlying_models_matched": 12,
-    "selected_underlying_models": 6,
+    "aa_models_considered": 803,
+    "free_underlying_models_matched": 14,
+    "selected_underlying_models": 7,
     "intelligence_floor": 25.0,
     "intelligence_floor_source": "--min-intelligence",
     "adaptive_filter_enabled": false,
@@ -30,21 +30,21 @@
       }
     },
     "benchmark_coverage": {
-      "aa_catalogue_models_with_intelligence_score": 128,
+      "aa_catalogue_models_with_intelligence_score": 191,
       "aa_catalogue_models_with_coding_or_agentic_score": 0,
       "coding_agentic_available": false,
-      "free_candidates_scored": 10,
-      "free_candidates_scored_own": 9,
-      "free_candidates_scored_inherited": 1,
-      "free_candidates_unscored": 2,
+      "free_candidates_scored": 11,
+      "free_candidates_scored_own": 11,
+      "free_candidates_scored_inherited": 0,
+      "free_candidates_unscored": 3,
       "adaptive_pool": "free candidates with a score"
     },
     "stealthmark": {
-      "models_gathered": 54,
-      "routes_matched": 3,
+      "models_gathered": 42,
+      "routes_matched": 1,
       "models_promoted": 0,
       "selected_models": 0,
-      "models_below_floor": 3,
+      "models_below_floor": 1,
       "models_skipped_not_agent_ready": 0,
       "models_skipped_not_chat": 0,
       "min_intelligence": 25.0,
@@ -62,58 +62,59 @@
       "measured_models_treated_as_exact": true,
       "seed": 20261113,
       "fitted": true,
-      "widest": 6
+      "widest": 7
     },
-    "generated_unix": 1794762775,
-    "runtime_seconds": 124.207,
+    "generated_unix": 1797553561,
+    "runtime_seconds": 282.111,
     "sources_requested": "all",
     "routes_by_source": {
-      "f24": 73,
-      "openrouter": 15,
-      "opencode": 12,
-      "kilo": 12
+      "f24": 61,
+      "openrouter": 14,
+      "opencode": 11,
+      "kilo": 12,
+      "blockrun": 9
     },
     "source_errors": [],
-    "free_routes_seen": 39,
-    "free_routes_unmatched_to_aa": 19,
+    "free_routes_seen": 46,
+    "free_routes_unmatched_to_aa": 22,
     "routes_by_verification": {
-      "zero-priced": 39,
+      "zero-priced": 46,
       "free-tier": 0,
       "mirror-listed": 0
     },
-    "free_tier_routes_skipped": 73,
+    "free_tier_routes_skipped": 61,
     "mirror_routes_skipped": 0,
     "include_free_tier": false,
     "include_unscored": true,
-    "unbenchmarked_models": 9,
-    "unbenchmarked_routes": 12,
+    "unbenchmarked_models": 10,
+    "unbenchmarked_routes": 15,
     "stealthmark_models": 0,
     "stealthmark_routes": 0,
-    "stealthmark_models_gathered": 54,
+    "stealthmark_models_gathered": 42,
     "stealthmark_feed_error": null,
-    "published_models": 4,
-    "published_routes": 6,
-    "published_models_gathered": 417,
+    "published_models": 6,
+    "published_routes": 10,
+    "published_models_gathered": 442,
     "published_feed_error": null,
     "published_min_score": 0.0,
-    "calibrated_models": 1,
-    "calibrated_routes": 2,
-    "specialized_scores_from_llmstats": 10,
+    "calibrated_models": 0,
+    "calibrated_routes": 0,
+    "specialized_scores_from_llmstats": 11,
     "calibration": {
       "method": "least squares on non-variant AA entries matched to llm-stats; band is an 80% prediction interval, not the residual spread",
-      "fitted_on": 21,
-      "slope": 0.9462,
-      "intercept": -16.594,
-      "residual_sd": 4.33,
-      "residual_df": 19,
-      "composite_mean": 35.741,
+      "fitted_on": 29,
+      "slope": 1.0754,
+      "intercept": -18.466,
+      "residual_sd": 6.176,
+      "residual_df": 27,
+      "composite_mean": 35.321,
       "band_coverage": "80%",
-      "aa_rows_seen": 741,
-      "aa_rows_variant_excluded": 454,
-      "aa_rows_used": 21,
+      "aa_rows_seen": 803,
+      "aa_rows_variant_excluded": 499,
+      "aa_rows_used": 29,
       "source": "llm-stats composite to AA intelligence"
     },
-    "models_dev_entries_seen": 628,
+    "models_dev_entries_seen": 706,
     "models_dev_error": null,
     "attribution": {
       "Artificial Analysis": "https://artificialanalysis.ai/",
@@ -121,15 +122,16 @@
       "OpenRouter": "https://openrouter.ai/",
       "OpenCode Zen": "https://opencode.ai/",
       "Kilo Gateway": "https://kilo.ai/docs/gateway/models-and-providers",
+      "BlockRun": "https://blockrun.ai/free",
       "models.dev": "https://models.dev/",
       "StealthMark": "https://stealthmodels.com/",
       "llm-stats": "https://llm-stats.com/methodology/llm-stats-score"
     },
     "published": {
-      "models_gathered": 417,
-      "routes_matched": 8,
-      "models_promoted": 5,
-      "selected_models": 5,
+      "models_gathered": 442,
+      "routes_matched": 10,
+      "models_promoted": 6,
+      "selected_models": 6,
       "models_below_floor": 0,
       "models_skipped_not_agent_ready": 0,
       "models_skipped_not_chat": 0,
@@ -138,22 +140,22 @@
       "source_url": "https://llm-stats.com/leaderboards/llm-leaderboard",
       "enabled": true,
       "feed_error": null,
-      "models_selected": 4,
-      "routes_selected": 6,
-      "models_calibrated": 1,
-      "models_promoted_to_register": 1,
+      "models_selected": 6,
+      "routes_selected": 10,
+      "models_calibrated": 0,
+      "models_promoted_to_register": 0,
       "calibration": {
         "method": "least squares on non-variant AA entries matched to llm-stats; band is an 80% prediction interval, not the residual spread",
-        "fitted_on": 21,
-        "slope": 0.9462,
-        "intercept": -16.594,
-        "residual_sd": 4.33,
-        "residual_df": 19,
-        "composite_mean": 35.741,
+        "fitted_on": 29,
+        "slope": 1.0754,
+        "intercept": -18.466,
+        "residual_sd": 6.176,
+        "residual_df": 27,
+        "composite_mean": 35.321,
         "band_coverage": "80%",
-        "aa_rows_seen": 741,
-        "aa_rows_variant_excluded": 454,
-        "aa_rows_used": 21,
+        "aa_rows_seen": 803,
+        "aa_rows_variant_excluded": 499,
+        "aa_rows_used": 29,
         "source": "llm-stats composite to AA intelligence"
       }
     }
@@ -203,19 +205,61 @@
     },
     {
       "model": {
-        "name": "inclusionAI: Ling 3.2 Flash (free)",
-        "models_dev_id": "inclusionai/ling-3.2-flash",
-        "description": "Ling 3.2 Flash is a hybrid reasoning model from inclusionAI that accepts text and image input, with a 1M-token context window and up to 200 images per request. Thinking can..."
+        "name": "Glyph Cluster",
+        "models_dev_id": "stealth/glyph-cluster",
+        "description": "Glyph Cluster is an anonymous reasoning model in early access. Prompts and outputs will be retained by the provider."
       },
       "benchmark": {
         "status": "no-aa-entry",
         "aa_slug": null
       },
       "capabilities": {
-        "context": 1000000,
+        "context": 256000,
         "tool_call": true,
         "reasoning": true,
-        "release_date": "2026-11-05",
+        "release_date": "2026-10-07",
+        "agent_ready": true
+      },
+      "stealth": true,
+      "legacy": false,
+      "free_routes": [
+        {
+          "provider": "kilo",
+          "route_model": "stealth/glyph-cluster",
+          "model_name": "Glyph Cluster",
+          "api_base": null,
+          "source": "kilo",
+          "source_label": "Kilo Gateway public models API (zero-priced)",
+          "verification": "zero-priced",
+          "verified_free": true,
+          "requires_provider_key": false,
+          "stale_mirror": false,
+          "trains_on_prompts": true
+        }
+      ],
+      "route_count": 1,
+      "providers": [
+        "kilo"
+      ],
+      "sources": [
+        "Kilo Gateway public models API (zero-priced)"
+      ]
+    },
+    {
+      "model": {
+        "name": "ScaleDown: Toolcall Fast (free)",
+        "models_dev_id": "scaledown/toolcall-fast:free",
+        "description": "Toolcall-Fast is the same Constrained Decoding Model (CDM) as ScaleDown Toolcall, with input capped at 100k tokens so it responds with lower latency. It is constrained to the tools you..."
+      },
+      "benchmark": {
+        "status": "no-aa-entry",
+        "aa_slug": null
+      },
+      "capabilities": {
+        "context": 100000,
+        "tool_call": true,
+        "reasoning": false,
+        "release_date": "2026-12-15",
         "agent_ready": true
       },
       "stealth": false,
@@ -223,8 +267,8 @@
       "free_routes": [
         {
           "provider": "kilo",
-          "route_model": "inclusionai/ling-3.2-flash:free",
-          "model_name": "inclusionAI: Ling 3.2 Flash (free)",
+          "route_model": "scaledown/toolcall-fast:free",
+          "model_name": "ScaleDown: Toolcall Fast (free)",
           "api_base": null,
           "source": "kilo",
           "source_label": "Kilo Gateway public models API (zero-priced)",
@@ -236,8 +280,8 @@
         },
         {
           "provider": "openrouter",
-          "route_model": "inclusionai/ling-3.2-flash:free",
-          "model_name": "inclusionAI: Ling 3.2 Flash (free)",
+          "route_model": "scaledown/toolcall-fast:free",
+          "model_name": "ScaleDown: Toolcall Fast (free)",
           "api_base": null,
           "source": "openrouter",
           "source_label": "OpenRouter public models API (zero-priced)",
@@ -260,187 +304,61 @@
     },
     {
       "model": {
-        "name": "LongCat 2.5 Free",
-        "models_dev_id": "meituan/longcat-2.5",
-        "description": "Meituan's multimodal reasoning model for long-horizon coding and agent tasks, with visual understanding and a 1M-token context window"
+        "name": "SubQ Savant 1.4 Free",
+        "models_dev_id": "subquadratic/subq-savant-1.4",
+        "description": "Subquadratic's long-context reasoning model that reads up to 4M tokens in one request, with tool calling, structured outputs, and image and PDF input"
       },
       "benchmark": {
-        "status": "aa-unscored",
-        "aa_slug": "longcat-2-0"
+        "status": "no-aa-entry",
+        "aa_slug": null
+      },
+      "capabilities": {
+        "context": 4194304,
+        "tool_call": true,
+        "reasoning": true,
+        "release_date": "2026-12-02",
+        "agent_ready": true
+      },
+      "stealth": false,
+      "legacy": false,
+      "free_routes": [
+        {
+          "provider": "opencode",
+          "route_model": "subq-savant-1.4-free",
+          "model_name": "SubQ Savant 1.4 Free",
+          "api_base": null,
+          "source": "opencode",
+          "source_label": "OpenCode provider catalogue (zero-priced)",
+          "verification": "zero-priced",
+          "verified_free": true,
+          "requires_provider_key": false,
+          "stale_mirror": false,
+          "trains_on_prompts": false
+        }
+      ],
+      "route_count": 1,
+      "providers": [
+        "opencode"
+      ],
+      "sources": [
+        "OpenCode provider catalogue (zero-priced)"
+      ]
+    },
+    {
+      "model": {
+        "name": "ScaleDown: Toolcall (free)",
+        "models_dev_id": "scaledown/toolcall:free",
+        "description": "Toolcall is a Constrained Decoding Model (CDM) from ScaleDown. ScaleDown Toolcall is constrained to the tools you supply, so it never generates text or content: it only returns the tool..."
+      },
+      "benchmark": {
+        "status": "no-aa-entry",
+        "aa_slug": null
       },
       "capabilities": {
         "context": 1000000,
         "tool_call": true,
-        "reasoning": true,
-        "release_date": "2026-11-02",
-        "agent_ready": true
-      },
-      "stealth": false,
-      "legacy": false,
-      "free_routes": [
-        {
-          "provider": "opencode",
-          "route_model": "longcat-2.5-free",
-          "model_name": "LongCat 2.5 Free",
-          "api_base": null,
-          "source": "opencode",
-          "source_label": "OpenCode provider catalogue (zero-priced)",
-          "verification": "zero-priced",
-          "verified_free": true,
-          "requires_provider_key": false,
-          "stale_mirror": false,
-          "trains_on_prompts": false
-        }
-      ],
-      "route_count": 1,
-      "providers": [
-        "opencode"
-      ],
-      "sources": [
-        "OpenCode provider catalogue (zero-priced)"
-      ]
-    },
-    {
-      "model": {
-        "name": "Recursive: Flint (free)",
-        "models_dev_id": "recursive/flint-v1.0:free",
-        "description": "Flint is an open-weight mixture-of-experts model from Recursive, with about 2.5B active parameters out of 40B total, built by Recursive's autoresearch system Eureka Machine for coding agents. It is suited..."
-      },
-      "benchmark": {
-        "status": "no-aa-entry",
-        "aa_slug": null
-      },
-      "capabilities": {
-        "context": 262144,
-        "tool_call": true,
-        "reasoning": true,
-        "release_date": "2026-10-21",
-        "agent_ready": true
-      },
-      "stealth": false,
-      "legacy": false,
-      "free_routes": [
-        {
-          "provider": "openrouter",
-          "route_model": "recursive/flint-v1.0:free",
-          "model_name": "Recursive: Flint (free)",
-          "api_base": null,
-          "source": "openrouter",
-          "source_label": "OpenRouter public models API (zero-priced)",
-          "verification": "zero-priced",
-          "verified_free": true,
-          "requires_provider_key": false,
-          "stale_mirror": false,
-          "trains_on_prompts": false
-        }
-      ],
-      "route_count": 1,
-      "providers": [
-        "openrouter"
-      ],
-      "sources": [
-        "OpenRouter public models API (zero-priced)"
-      ]
-    },
-    {
-      "model": {
-        "name": "Flint 40B Free",
-        "models_dev_id": "flint-40b-free",
-        "description": "Open-weight mixture-of-experts model with about 2.5B active parameters for local coding agents"
-      },
-      "benchmark": {
-        "status": "no-aa-entry",
-        "aa_slug": null
-      },
-      "capabilities": {
-        "context": 262144,
-        "tool_call": true,
-        "reasoning": true,
-        "release_date": "2026-10-21",
-        "agent_ready": true
-      },
-      "stealth": false,
-      "legacy": false,
-      "free_routes": [
-        {
-          "provider": "opencode",
-          "route_model": "flint-40b-free",
-          "model_name": "Flint 40B Free",
-          "api_base": null,
-          "source": "opencode",
-          "source_label": "OpenCode provider catalogue (zero-priced)",
-          "verification": "zero-priced",
-          "verified_free": true,
-          "requires_provider_key": false,
-          "stale_mirror": false,
-          "trains_on_prompts": false
-        }
-      ],
-      "route_count": 1,
-      "providers": [
-        "opencode"
-      ],
-      "sources": [
-        "OpenCode provider catalogue (zero-priced)"
-      ]
-    },
-    {
-      "model": {
-        "name": "Beam Free",
-        "models_dev_id": "reflection/beam-1.0-501b-a23b",
-        "description": "Sparse mixture-of-experts reasoning model with 23B active parameters for coding and agentic workflows"
-      },
-      "benchmark": {
-        "status": "no-aa-entry",
-        "aa_slug": null
-      },
-      "capabilities": {
-        "context": 1048576,
-        "tool_call": true,
-        "reasoning": true,
-        "release_date": "2026-10-05",
-        "agent_ready": true
-      },
-      "stealth": false,
-      "legacy": false,
-      "free_routes": [
-        {
-          "provider": "opencode",
-          "route_model": "beam-free",
-          "model_name": "Beam Free",
-          "api_base": null,
-          "source": "opencode",
-          "source_label": "OpenCode provider catalogue (zero-priced)",
-          "verification": "zero-priced",
-          "verified_free": true,
-          "requires_provider_key": false,
-          "stale_mirror": false,
-          "trains_on_prompts": false
-        }
-      ],
-      "route_count": 1,
-      "providers": [
-        "opencode"
-      ],
-      "sources": [
-        "OpenCode provider catalogue (zero-priced)"
-      ]
-    },
-    {
-      "model": {
-        "name": "Dots Studio: Dots3-Note Preview (free)",
-        "models_dev_id": "dots-studio/dots-3-note-preview:free",
-        "description": "Dots3-Note Preview is an open-weight mixture-of-experts model from Dots Studio, with 16B active parameters out of 280B total. It is the lightest model in the Dots 3 family and is..."
-      },
-      "benchmark": {
-        "status": "no-aa-entry",
-        "aa_slug": null
-      },
-      "capabilities": {
-        "context": 512000,
-        "tool_call": true,
-        "reasoning": true,
-        "release_date": "2026-08-14",
+        "reasoning": false,
+        "release_date": "2026-12-01",
         "agent_ready": true
       },
       "stealth": false,
@@ -448,8 +366,8 @@
       "free_routes": [
         {
           "provider": "kilo",
-          "route_model": "dots-studio/dots-3-note-preview:free",
-          "model_name": "Dots Studio: Dots3-Note Preview (free)",
+          "route_model": "scaledown/toolcall:free",
+          "model_name": "ScaleDown: Toolcall (free)",
           "api_base": null,
           "source": "kilo",
           "source_label": "Kilo Gateway public models API (zero-priced)",
@@ -461,8 +379,107 @@
         },
         {
           "provider": "openrouter",
-          "route_model": "dots-studio/dots-3-note-preview:free",
-          "model_name": "Dots Studio: Dots3-Note Preview (free)",
+          "route_model": "scaledown/toolcall:free",
+          "model_name": "ScaleDown: Toolcall (free)",
+          "api_base": null,
+          "source": "openrouter",
+          "source_label": "OpenRouter public models API (zero-priced)",
+          "verification": "zero-priced",
+          "verified_free": true,
+          "requires_provider_key": false,
+          "stale_mirror": false,
+          "trains_on_prompts": false
+        }
+      ],
+      "route_count": 2,
+      "providers": [
+        "kilo",
+        "openrouter"
+      ],
+      "sources": [
+        "Kilo Gateway public models API (zero-priced)",
+        "OpenRouter public models API (zero-priced)"
+      ]
+    },
+    {
+      "model": {
+        "name": "Nemotron 3.5 Bolt (Free)",
+        "models_dev_id": "nvidia/nemotron-3.5-bolt-e4b",
+        "description": "NVIDIA's small, fast Nemotron 3.5 hosted free by NVIDIA. Answers in about a second, reads images and calls tools; no thinking pass. 131K context"
+      },
+      "benchmark": {
+        "status": "aa-unscored",
+        "aa_slug": "nemotron-3-5-bolt-74b-a9b"
+      },
+      "capabilities": {
+        "context": 65536,
+        "tool_call": true,
+        "reasoning": true,
+        "release_date": "2026-10-23",
+        "agent_ready": true
+      },
+      "stealth": false,
+      "legacy": false,
+      "free_routes": [
+        {
+          "provider": "blockrun",
+          "route_model": "nvidia/nemotron-3.5-bolt",
+          "model_name": "Nemotron 3.5 Bolt (Free)",
+          "api_base": null,
+          "source": "blockrun",
+          "source_label": "BlockRun public models API (zero-priced)",
+          "verification": "zero-priced",
+          "verified_free": true,
+          "requires_provider_key": false,
+          "stale_mirror": false,
+          "trains_on_prompts": true
+        }
+      ],
+      "route_count": 1,
+      "providers": [
+        "blockrun"
+      ],
+      "sources": [
+        "BlockRun public models API (zero-priced)"
+      ]
+    },
+    {
+      "model": {
+        "name": "Z.ai: GLM Latest (free)",
+        "models_dev_id": "~z-ai/glm-latest:free",
+        "description": "This model always redirects to the latest GLM model from Z.ai."
+      },
+      "benchmark": {
+        "status": "no-aa-entry",
+        "aa_slug": null
+      },
+      "capabilities": {
+        "context": 1048576,
+        "tool_call": true,
+        "reasoning": true,
+        "release_date": "2026-08-19",
+        "agent_ready": true
+      },
+      "stealth": false,
+      "legacy": false,
+      "free_routes": [
+        {
+          "provider": "kilo",
+          "route_model": "~z-ai/glm-latest:free",
+          "model_name": "Z.ai: GLM Latest (free)",
+          "api_base": null,
+          "source": "kilo",
+          "source_label": "Kilo Gateway public models API (zero-priced)",
+          "verification": "zero-priced",
+          "verified_free": true,
+          "requires_provider_key": false,
+          "stale_mirror": false,
+          "trains_on_prompts": true
+        },
+        {
+          "provider": "openrouter",
+          "route_model": "~z-ai/glm-latest:free",
+          "model_name": "Z.ai: GLM Latest (free)",
           "api_base": null,
           "source": "openrouter",
           "source_label": "OpenRouter public models API (zero-priced)",
@@ -504,6 +521,19 @@
       "legacy": false,
       "free_routes": [
         {
+          "provider": "blockrun",
+          "route_model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "model_name": "Nemotron 3 Nano Omni (Free)",
+          "api_base": null,
+          "source": "blockrun",
+          "source_label": "BlockRun public models API (zero-priced)",
+          "verification": "zero-priced",
+          "verified_free": true,
+          "requires_provider_key": false,
+          "stale_mirror": false,
+          "trains_on_prompts": true
+        },
+        {
           "provider": "kilo",
           "route_model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
           "model_name": "NVIDIA: Nemotron 3 Nano Omni (free)",
@@ -530,14 +560,58 @@
           "trains_on_prompts": false
         }
       ],
-      "route_count": 2,
+      "route_count": 3,
       "providers": [
+        "blockrun",
         "kilo",
         "openrouter"
       ],
       "sources": [
+        "BlockRun public models API (zero-priced)",
         "Kilo Gateway public models API (zero-priced)",
         "OpenRouter public models API (zero-priced)"
+      ]
+    },
+    {
+      "model": {
+        "name": "Nemotron 3.5 Super 120B (Free)",
+        "models_dev_id": "nvidia/nemotron-3-super-120b-a12b",
+        "description": "NVIDIA Nemotron 3.5 Super VL: MoE model (12B active params) with thinking mode. Reads images, fast and capable reasoning"
+      },
+      "benchmark": {
+        "status": "aa-unscored",
+        "aa_slug": "nvidia-nemotron-3-super-120b-a12b"
+      },
+      "capabilities": {
+        "context": 262144,
+        "tool_call": true,
+        "reasoning": true,
+        "release_date": "2026-03-11",
+        "agent_ready": true
+      },
+      "stealth": false,
+      "legacy": false,
+      "free_routes": [
+        {
+          "provider": "blockrun",
+          "route_model": "nvidia/nemotron-3-super-120b",
+          "model_name": "Nemotron 3.5 Super 120B (Free)",
+          "api_base": null,
+          "source": "blockrun",
+          "source_label": "BlockRun public models API (zero-priced)",
+          "verification": "zero-priced",
+          "verified_free": true,
+          "requires_provider_key": false,
+          "stale_mirror": false,
+          "trains_on_prompts": true
+        }
+      ],
+      "route_count": 1,
+      "providers": [
+        "blockrun"
+      ],
+      "sources": [
+        "BlockRun public models API (zero-priced)"
       ]
     },
     {

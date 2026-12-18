@@ -63,6 +63,9 @@ STREAM_CAP_BYTES = 1 << 20
 PROVIDER_BASES = {
     "openrouter": "https://openrouter.ai/api/v1",
     "kilo": "https://ai-gateway.kilo.ai/api/v1",
+    # No key or wallet: free models are reached anonymously on the same
+    # OpenAI-compatible endpoint as the paid ones.
+    "blockrun": "https://blockrun.ai/api/v1",
 }
 ENV_KEY_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # ANSI escape sequences (CSI colour/reset, OSC) that wrap CLI output.
@@ -421,6 +424,8 @@ def plan_probe(
         return request, None
     if key == "kilo":
         return http_request(PROVIDER_BASES["kilo"], route_model, timeout, None), None
+    if key == "blockrun":
+        return http_request(PROVIDER_BASES["blockrun"], route_model, timeout, None), None
     if key == "opencode":
         binary = credentials.get("OPENCODE_BIN", "").strip() or shutil.which("opencode") or ""
         if not binary:

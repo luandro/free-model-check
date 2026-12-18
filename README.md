@@ -110,6 +110,7 @@ python3 free_model_filter.py
 python3 free_model_filter.py --source openrouter
 python3 free_model_filter.py --source opencode
 python3 free_model_filter.py --source kilo
+python3 free_model_filter.py --source blockrun
 
 # Filter by provider/host substring
 python3 free_model_filter.py --provider deepseek
@@ -154,7 +155,7 @@ checked against the Hallmark gates (Almanac theme) and lints clean.
 |---|---:|---|
 | `--min-intelligence` | `25` | Hide scored models below this intelligence value. |
 | `--min-specialized` | `25` | Floor for `max(Coding, Agentic)` when AA serves those indices. |
-| `--source` | `all` | `all`, `f24`, `openrouter`, or `opencode`. |
+| `--source` | `all` | `all`, `f24`, `openrouter`, `opencode`, `kilo`, or `blockrun`. |
 | `--include-unscored` | off | Show free models with no score in the unbenchmarked section. |
 | `--include-free-tier` | off | Include F24 free-tier and stale mirror routes; they stay labelled. |
 | `--include-useful` | off | Include the lower `useful` tier. |
@@ -275,6 +276,7 @@ is sent only to the Artificial Analysis API. Never commit `.env` or a key.
 - StealthMark: https://stealthmodels.com/
 - llm-stats: https://llm-stats.com/ (methodology: https://llm-stats.com/methodology/llm-stats-score)
 - Kilo Gateway: https://kilo.ai/docs/gateway/models-and-providers
+- BlockRun: https://blockrun.ai/free
 
 ## Contributing
 

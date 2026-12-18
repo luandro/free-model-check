@@ -10,7 +10,7 @@ free_model_filter.py
 
 Build a live shortlist of strong free LLM routes by combining:
   1) live free-route feeds (F24 SALES LiteLLM YAML, OpenRouter zero-priced
-     models, the OpenCode provider catalogue)
+     models, the OpenCode provider catalogue, the Kilo Gateway and BlockRun)
   2) Artificial Analysis benchmark scores
   3) models.dev capability metadata (context, tool calling, reasoning, modalities)
 
@@ -145,6 +145,7 @@ Data source attribution:
     models.dev:          https://models.dev/
     F24 SALES:           https://www.f24-sales.com/
     Kilo Gateway:        https://kilo.ai/docs/gateway/models-and-providers
+    BlockRun:            https://blockrun.ai/free
 """
 
 from __future__ import annotations
@@ -183,6 +184,7 @@ DEFAULT_MODELS_DEV_URL = "https://models.dev/models.json"
 DEFAULT_OPENROUTER_URL = "https://openrouter.ai/api/v1/models"
 DEFAULT_OPENCODE_URL = "https://opencode.ai/zen/v1/models"
 DEFAULT_KILO_URL = "https://ai-gateway.kilo.ai/api/v1/models"
+DEFAULT_BLOCKRUN_URL = "https://blockrun.ai/api/v1/models"
 # stealthmodels.com publishes StealthMark ratings as a public JSON feed. Stealth and
 # newly revealed models (e.g. Crouton Alpha) have no Artificial Analysis entry, so
 # without an external benchmark they would otherwise never pass the quality gate.
@@ -205,6 +207,7 @@ PROVIDER_PREFIXES = {
     "opencode_zen",
     "kilo",
     "kilocode",
+    "blockrun",
     "cloudflare",
     "mistral",
     "cohere",
@@ -689,6 +692,91 @@ def fetch_kilo_routes(base_url: str) -> list[FreeRoute]:
                 trains_on_prompts=bool(entry.get("mayTrainOnYourPrompts")),
             )
         )
+    return routes
+
+
+def _blockrun_metadata(entry: dict[str, Any], rid: str, name: str) -> dict[str, Any]:
+    """Normalize a BlockRun catalogue entry to the models.dev metadata shape."""
+    capabilities = entry.get("capabilities") if isinstance(entry.get("capabilities"), dict) else {}
+    categories = entry.get("categories") if isinstance(entry.get("categories"), list) else []
+    context = entry.get("context_window") or entry.get("context_length")
+    max_output = entry.get("max_output")
+    return {
+        "id": rid,
+        "name": name,
+        "description": clean_text(entry.get("description")),
+        "limit": {
+            "context": context if isinstance(context, int) else None,
+            "output": max_output if isinstance(max_output, int) else None,
+        },
+        "tool_call": capabilities.get("tools") if isinstance(capabilities.get("tools"), bool) else None,
+        "reasoning": capabilities.get("reasoning")
+        if isinstance(capabilities.get("reasoning"), bool)
+        else None,
+        "release_date": None,
+        "modalities": {
+            "input": ["text", "image"] if capabilities.get("vision") else ["text"],
+            "output": ["text"],
+        },
+        "categories": categories,
+    }
+
+
+def _blockrun_route(entry: dict[str, Any]) -> FreeRoute | None:
+    """One BlockRun catalogue entry as a free route, or None when it is not free."""
+    if entry.get("billing_mode") != "free":
+        return None
+    rid = clean_text(entry.get("id"))
+    if not rid:
+        return None
+    pricing = entry.get("pricing")
+    if not isinstance(pricing, dict):
+        return None
+    if not prices_all_zero(pricing, required=(("input",), ("output",))):
+        return None
+    name = clean_text(entry.get("name"))
+    return FreeRoute(
+        provider="blockrun",
+        route_model=rid,
+        model_name=name or rid,
+        api_base=None,
+        aliases=alias_variants(rid, name),
+        raw_index=0,
+        source="blockrun",
+        metadata=_blockrun_metadata(entry, rid, name or rid),
+        # blockrun.ai/free: "Free models are served on free tiers whose terms
+        # may let the host use prompts to improve its service".
+        trains_on_prompts=True,
+    )
+
+
+def fetch_blockrun_routes(base_url: str) -> list[FreeRoute]:
+    """Free routes from the BlockRun catalogue (https://blockrun.ai/free).
+
+    BlockRun serves an OpenAI-shaped ``{"data": [...]}`` payload where each entry
+    carries ``billing_mode`` (``"free"`` or ``"paid"``) and a per-million-token
+    ``pricing`` object. The flag is the provider's own claim, so the price object
+    still has to prove it: input and output must be published as explicit zeros
+    and every other amount in the object must be zero too.
+
+    Free capacity is shared, and BlockRun may answer a busy model with another
+    free model: the response's ``model`` field names what actually served it. A
+    route is therefore only as specific as its model id, which is fine for a
+    catalogue entry but must not be trusted for per-model availability counts.
+    """
+    doc = http_get_json(base_url, headers={"Accept": "application/json"}, exact_numbers=True)
+    entries = doc.get("data") if isinstance(doc, dict) else doc
+    if not isinstance(entries, list):
+        raise RuntimeError("Unexpected BlockRun models response shape")
+    routes: list[FreeRoute] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        route = _blockrun_route(entry)
+        if route is None:
+            continue
+        route.raw_index = len(routes)
+        routes.append(route)
     return routes
 
 
@@ -2816,6 +2904,7 @@ def route_source_label(source: str) -> str:
         "openrouter": "OpenRouter public models API (zero-priced)",
         "opencode": "OpenCode provider catalogue (zero-priced)",
         "kilo": "Kilo Gateway public models API (zero-priced)",
+        "blockrun": "BlockRun public models API (zero-priced)",
     }.get(clean_text(source).lower(), clean_text(source) or "unknown")
 
 
@@ -3463,7 +3552,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--source",
         choices=SOURCE_CHOICES,
         default="all",
-        help="Where free routes are discovered from: all, f24, openrouter, opencode, or kilo (default: all)",
+        help="Where free routes are discovered from: all, f24, openrouter, opencode, kilo, or blockrun (default: all)",
     )
     p.add_argument("--source-url", help="Override the discovery URL for a single --source (not usable with --source all)")
     p.add_argument(
@@ -3834,6 +3923,33 @@ def run_self_test() -> int:
     assert mirror_fields["verified_free"] is False, mirror_fields
     assert mirror_fields["stale_mirror"] is True, mirror_fields
     assert mirror_fields["requires_provider_key"] is False, mirror_fields
+
+    # BlockRun publishes billing_mode plus a per-million-token pricing object.
+    # The flag alone is not proof: a free-flagged entry with a nonzero amount,
+    # or one that omits input/output, must be rejected.
+    blockrun_free = _blockrun_route(
+        {
+            "id": "nvidia/nemotron-3.5-bolt",
+            "name": "Nemotron 3.5 Bolt (Free)",
+            "billing_mode": "free",
+            "context_window": 131072,
+            "max_output": 16384,
+            "capabilities": {"tools": True, "vision": True, "reasoning": None},
+            "categories": ["chat", "vision", "coding"],
+            "pricing": {"input": 0, "output": 0},
+        }
+    )
+    assert blockrun_free is not None, blockrun_free
+    assert blockrun_free.provider == "blockrun" and blockrun_free.verification == "zero-priced"
+    # blockrun.ai/free says free-tier terms may let the host use prompts.
+    assert blockrun_free.trains_on_prompts is True
+    assert blockrun_free.metadata["limit"] == {"context": 131072, "output": 16384}, blockrun_free.metadata
+    assert blockrun_free.metadata["modalities"] == {"input": ["text", "image"], "output": ["text"]}
+    assert _blockrun_route({"id": "x/paid", "billing_mode": "paid", "pricing": {"input": 0, "output": 0}}) is None
+    assert _blockrun_route({"id": "x/nonzero", "billing_mode": "free", "pricing": {"input": 0, "output": 0.5}}) is None
+    assert _blockrun_route({"id": "x/partial", "billing_mode": "free", "pricing": {"input": 0}}) is None
+    assert _blockrun_route({"id": "x/hidden-fee", "billing_mode": "free", "pricing": {"input": 0, "output": 0, "request": 0.01}}) is None
+    assert _blockrun_route({"id": "x/no-price", "billing_mode": "free"}) is None
 
     # Stealth models have no AA entry at all; they must land in the separate
     # unbenchmarked list instead of disappearing into the unmatched pile.
@@ -4237,7 +4353,7 @@ def run_self_test() -> int:
     return 0
 
 
-SOURCE_CHOICES = ("all", "f24", "openrouter", "opencode", "kilo")
+SOURCE_CHOICES = ("all", "f24", "openrouter", "opencode", "kilo", "blockrun")
 
 
 def collect_routes(args: argparse.Namespace) -> tuple[list[FreeRoute], dict[str, int], list[str]]:
@@ -4259,6 +4375,8 @@ def collect_routes(args: argparse.Namespace) -> tuple[list[FreeRoute], dict[str,
                 found = fetch_openrouter_routes(args.source_url or DEFAULT_OPENROUTER_URL)
             elif source == "kilo":
                 found = fetch_kilo_routes(args.source_url or DEFAULT_KILO_URL)
+            elif source == "blockrun":
+                found = fetch_blockrun_routes(args.source_url or DEFAULT_BLOCKRUN_URL)
             else:
                 found = fetch_opencode_routes(args.source_url or DEFAULT_OPENCODE_URL)
         except Exception as exc:
@@ -4310,7 +4428,7 @@ def main() -> int:
     args.aa_api_key = require_aa_api_key(parser, args)
 
     if args.source_url and args.source == "all":
-        parser.error("--source-url requires a single --source (f24, openrouter, or opencode)")
+        parser.error("--source-url requires a single --source (not all)")
 
     if args.all:
         args.no_adaptive = True
@@ -4577,6 +4695,7 @@ def main() -> int:
                 "OpenRouter": "https://openrouter.ai/",
                 "OpenCode Zen": "https://opencode.ai/",
                 "Kilo Gateway": "https://kilo.ai/docs/gateway/models-and-providers",
+                "BlockRun": "https://blockrun.ai/free",
                 "models.dev": "https://models.dev/",
                 "StealthMark": "https://stealthmodels.com/",
                 "llm-stats": "https://llm-stats.com/methodology/llm-stats-score",
