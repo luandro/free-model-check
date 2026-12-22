@@ -1,0 +1,243 @@
+import importlib.util
+import io
+import json
+import os
+import tempfile
+import time
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+spec = importlib.util.spec_from_file_location(
+    "free_models_probe", Path(__file__).resolve().parent.parent / "scripts" / "free-models-probe.py"
+)
+probe = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(probe)
+
+
+def body(message=None, finish="stop", **extra):
+    choice = {"message": message or {}, "finish_reason": finish}
+    return json.dumps({"choices": [choice], **extra}).encode()
+
+
+TOOL_CALL = {"content": None, "tool_calls": [
+    {"function": {"name": "get_weather", "arguments": '{"city": "Rio Branco"}'}}]}
+
+
+def state_of(raw):
+    return probe.classify_chat_body(raw, 200, 1)["state"]
+
+
+def route(provider="kilo", model="m:free", **extra):
+    return {"provider": provider, "route_model": model, "verification": "zero-priced", **extra}
+
+
+def record(name, intelligence, coding=None, routes=(), ready=True):
+    return {
+        "model": {"name": name},
+        "quality": {"intelligence": intelligence, "coding": coding, "agentic": None,
+                    "score_source": "own", "score_inherited_from": None},
+        "agent_readiness": {"status": ready},
+        "free_routes": list(routes),
+    }
+
+
+class ClassifyTest(unittest.TestCase):
+    def test_tool_call_is_the_proof_of_life(self):
+        self.assertEqual(state_of(body(TOOL_CALL)), "ok")
+        self.assertEqual(state_of(body({"content": None}, "length")), "transient")
+        self.assertEqual(state_of(body({"content": "It is sunny"})), "unsupported")
+
+    def test_errors_inside_a_200_body(self):
+        self.assertEqual(state_of(b'{"error": {"code": 429, "message": "slow down"}}'), "quota")
+        self.assertEqual(state_of(b'{"error": {"code": 502, "message": "bad gateway"}}'), "transient")
+        self.assertEqual(state_of(body({"content": "x"}, error={"code": "502"})), "transient")
+        choice_error = {"choices": [{"message": {"content": "x"}, "error": {"code": 502}}]}
+        self.assertEqual(state_of(json.dumps(choice_error).encode()), "transient")
+
+    def test_http_statuses(self):
+        for status, state in {404: "gone", 410: "gone", 401: "auth", 403: "auth",
+                              429: "quota", 502: "transient", 400: "unsupported"}.items():
+            self.assertEqual(probe.classify_http_error(status, 1)["state"], state, status)
+
+    def test_retry_headers(self):
+        now = 1_800_000_000.0
+        self.assertEqual(probe.retry_after_unix({"Retry-After": "120"}, now), now + 120)
+        self.assertEqual(probe.retry_after_unix({"X-RateLimit-Reset": str(int((now + 60) * 1000))}, now), now + 60)
+        self.assertIsNone(probe.retry_after_unix({}, now))
+
+    def test_cli_quota_after_a_banner(self):
+        result = probe.classify_cli(1, "", "> build - muse\n\nError: Free usage limit reached\n")
+        self.assertEqual(result["state"], "quota")
+        self.assertIn("usage limit", result["error"])
+
+    def test_cli_dns_error_is_transient(self):
+        result = probe.classify_cli(1, "", "Error: getaddrinfo ENOTFOUND opencode.ai")
+        self.assertEqual((result["state"], result["network"]), ("transient", "error"))
+
+    def test_cli_answer_must_be_exactly_ok(self):
+        self.assertEqual(probe.classify_cli(0, "OK.\n", "> build - m")["state"], "ok")
+        self.assertEqual(probe.classify_cli(0, "I looked at the token budget", "")["state"], "transient")
+
+    def test_cli_missing_third_party_provider_is_not_gone(self):
+        self.assertEqual(probe.classify_cli(1, "", "ProviderModelNotFoundError")["state"], "gone")
+        self.assertEqual(
+            probe.classify_cli(1, "", "ProviderModelNotFoundError", own_provider=False)["state"],
+            "unsupported")
+
+
+class PlanTest(unittest.TestCase):
+    PROVIDERS = {"groq": {"id": "groq", "base_url": "https://api.groq.com/openai/v1",
+                          "env_any": ["GROQ_API_KEY"]}}
+
+    def plan(self, **extra):
+        fields = {"api_base": "https://api.groq.com/openai/v1", "env_key": "GROQ_API_KEY", **extra}
+        return probe.plan_probe(route("groq", "m", **fields), {"GROQ_API_KEY": "k", "AA_API_KEY": "a"},
+                                5, self.PROVIDERS)
+
+    def test_key_goes_to_the_listed_host_only(self):
+        request, immediate = self.plan()
+        self.assertIsNone(immediate)
+        self.assertEqual(request["url"], "https://api.groq.com/openai/v1/chat/completions")
+        for extra in ({"api_base": "https://evil.example/v1"},
+                      {"api_base": "http://api.groq.com/openai/v1"},
+                      {"env_key": "AA_API_KEY"}):
+            request, immediate = self.plan(**extra)
+            self.assertIsNone(request, extra)
+            self.assertEqual(immediate["state"], "unsupported")
+
+    def test_missing_provider_list_refuses(self):
+        request, _ = probe.plan_probe(route("groq", "m"), {}, 5, {})
+        self.assertIsNone(request)
+
+    def test_opencode_only_client_uses_the_cli(self):
+        request, _ = probe.plan_probe(route("x", "m", client="opencode"),
+                                      {"OPENCODE_BIN": "/bin/opencode"}, 5, {})
+        self.assertEqual(request["mode"], "cli")
+
+
+class SweepTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.dir = Path(directory.name)
+        self.state = self.dir / "state.json"
+        self.calls = []
+        self.result = probe.probe_result("ok", 200, latency_ms=5)
+
+    def fake_probe(self, request, deadline, timeout):
+        self.calls.append(request)
+        return dict(self.result)
+
+    def run_sweep(self, models, unproven=(), extra=()):
+        catalogue = self.dir / "free_models.json"
+        catalogue.write_text(json.dumps({
+            "summary": {"generated_unix": int(time.time())},
+            "models": models, "unproven": list(unproven)}))
+        with mock.patch.object(probe, "probe_in_child", self.fake_probe), \
+                mock.patch.object(probe, "opencode_models", return_value={"kilo/m:free"}), \
+                mock.patch("sys.stdout", new_callable=io.StringIO), \
+                mock.patch("sys.stderr", new_callable=io.StringIO):
+            return probe.run_sweep(["--catalogue", str(catalogue), "--state", str(self.state),
+                                    "--env-file", str(self.dir / "none.env"), *extra])
+
+    def models(self):
+        return json.loads(self.state.read_text())["models"]
+
+    def one_route(self):
+        return self.models()[0]["routes"][0]
+
+    def rewrite_route(self, **changes):
+        data = json.loads(self.state.read_text())
+        data["models"][0]["routes"][0].update(changes)
+        self.state.write_text(json.dumps(data))
+
+    def test_rank_by_intelligence_and_separate_unproven_lane(self):
+        self.run_sweep(
+            [record("coder", 28, 60), record("smart", 40), record("weak", 10, 90),
+             record("unready", 50, ready=False)],
+            [record("new", None)])
+        self.assertEqual([(m["model"], m["rank"], m["lane"]) for m in self.models()],
+                         [("smart", 1, "ranked"), ("coder", 2, "ranked"), ("new", None, "unproven")])
+
+    def test_contract_fields_and_invocations(self):
+        self.run_sweep([record("a", 30, routes=[route(
+            trains_on_prompts=True, context=1000, variant="max", match_method="exact")])])
+        entry = self.one_route()
+        self.assertEqual(entry["invocations"], {"opencode": "kilo/m:free#max"})
+        self.assertEqual((entry["trains_on_prompts"], entry["context"], entry["match_method"]),
+                         (True, 1000, "exact"))
+        self.assertEqual((entry["state"], entry["available"]), ("ok", True))
+
+    def test_other_verifications_are_never_probed(self):
+        self.run_sweep([record("a", 30, routes=[route(verification="free-tier")])])
+        self.assertEqual(self.calls, [])
+
+    def test_interval_is_respected_and_backoff_grows(self):
+        models = [record("a", 30, routes=[route()])]
+        self.run_sweep(models)
+        self.run_sweep(models)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.one_route()["state"], "ok")
+        last_ok = self.one_route()["last_ok"]
+        self.result = probe.probe_result("quota", 429)
+        for expected in (1800, 3600, 7200, 14400, 14400):
+            self.rewrite_route(next_probe_after=0)
+            self.run_sweep(models)
+            entry = self.one_route()
+            self.assertAlmostEqual(entry["next_probe_after"] - time.time(), expected, delta=5)
+            self.assertEqual(entry["last_ok"], last_ok)
+
+    def test_daily_cap_honours_declared_rpd(self):
+        models = [record("a", 30, routes=[route(limits={"rpd": 8})])]
+        for _ in range(4):
+            self.run_sweep(models)
+            self.rewrite_route(next_probe_after=0)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_auth_waits_for_a_credential_change(self):
+        models = [record("a", 30, routes=[route()])]
+        self.result = probe.probe_result("auth", 401)
+        self.run_sweep(models)
+        self.run_sweep(models)
+        self.assertEqual(len(self.calls), 1)
+        env = self.dir / "none.env"
+        env.write_text("")
+        os.utime(env, (time.time() + 10, time.time() + 10))
+        self.run_sweep(models)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_previous_state_can_differ_from_output_without_env_file(self):
+        models = [record("a", 30, routes=[route()])]
+        self.run_sweep(models)
+        old, self.state = self.state, self.dir / "tmp.json"
+        self.run_sweep(models, extra=["--previous-state", str(old)])
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.one_route()["state"], "ok")
+
+    def test_opencode_provider_id_is_used(self):
+        entry = probe.route_entry(route("gemini", "g"), {"google/g"}, "google")
+        self.assertEqual(entry["invocations"], {"opencode": "google/g"})
+
+    def test_offline_sweep_keeps_previous_state(self):
+        models = [record("a", 30, routes=[route()])]
+        self.run_sweep(models)
+        self.rewrite_route(next_probe_after=0)
+        before = self.state.read_bytes()
+        self.result = probe.probe_result("transient", error="dns error", network="error")
+        self.assertEqual(self.run_sweep(models), 5)
+        self.assertEqual(self.state.read_bytes(), before)
+
+
+class HttpProbeTest(unittest.TestCase):
+    def test_dns_failure_is_a_network_error(self):
+        opener = mock.Mock()
+        opener.open.side_effect = urllib.error.URLError("Temporary failure in name resolution")
+        with mock.patch.object(probe.urllib.request, "build_opener", return_value=opener):
+            result = probe.run_http_probe(probe.http_request("https://x.invalid", "m", 1, None), 1)
+        self.assertEqual((result["state"], result["network"]), ("transient", "error"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Probe the zero-priced free-model routes that are apt for a junior dev agent.
+"""Probe the free-model routes that are apt for a junior dev agent.
 
-Reads the catalogue published by ``free_model_filter.py``, keeps the models that
-are strong enough at coding or agentic work and are agent-ready, probes every
-zero-priced route for liveness inside a hard wall-clock budget, and writes a
-state file that junior-dev skills read.  Standard library only.
+Reads the catalogue published by ``free_model_filter.py``, keeps the agent-ready
+models above the intelligence floor (plus the unscored "unproven" lane), probes
+their zero-priced and quota-free routes inside a hard wall-clock budget, and
+writes a state file that junior-dev skills read.  Standard library only.
+
+Probes spend the same free allowance the juniors use, so each route remembers
+when it may next be probed (see ``schedule``).
 
 Every probe runs in its own process group so that a hung socket cannot outlive
 the sweep.  The child is this same script re-executed with the hidden
@@ -35,6 +38,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Sequence
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -45,13 +49,34 @@ DEFAULT_SWEEP_BUDGET = 600.0
 DEFAULT_REQUEST_TIMEOUT = 30.0
 MAX_CATALOGUE_AGE_SECONDS = 6 * 3600
 CLOCK_SKEW_SECONDS = 300
-# Minimum coding or agentic score a model needs before it is probed. Only models
-# clearing this floor (and agent-ready) are worth a request, so the sweep stays
-# inside its budget. Deliberately not a CLI flag: the floor is what makes the
-# shortlist short, and the skill's consumers rely on it.
+# Fallback intelligence floor when the catalogue does not publish its own
+# (summary.intelligence_floor). Matches the filter's DEFAULT_MIN_INTELLIGENCE.
 QUALITY_FLOOR = 25.0
-PROBE_PROMPT = "Say ok"
-PROBE_MAX_TOKENS = 1
+PROBE_PROMPT = "What is the weather in Rio Branco? Use the provided tool."
+# The CLI runs with all tools denied, so it is asked for one exact word instead.
+CLI_PROMPT = "Reply with exactly the word: ok"
+PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Get the current weather for a city",
+        "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"],
+        },
+    },
+}
+# Reasoning models spend output budget before they emit the tool call.
+PROBE_MAX_TOKENS = 1024
+PROBED_VERIFICATIONS = ("zero-priced", "quota-free")
+DEFAULT_INTERVAL = 90 * 60
+BACKOFF_SECONDS = (30 * 60, 3600, 2 * 3600, 4 * 3600)
+# gone/unsupported routes, and auth routes whose key changed only in the
+# environment (undetectable without storing something derived from the key).
+SLOW_RETRY_SECONDS = 24 * 3600
+DAILY_PROBE_CAP = 16
+OPENCODE_MODELS_TIMEOUT = 30.0
 READY_FD_ENV = "FREE_MODELS_PROBE_READY_FD"
 READY_WAIT_SECONDS = 30.0
 KILL_GRACE_SECONDS = 5.0
@@ -68,6 +93,18 @@ PROVIDER_BASES = {
     "blockrun": "https://blockrun.ai/api/v1",
 }
 ENV_KEY_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_SECRET_NAME_RE = re.compile(r"KEY|TOKEN|SECRET|PASSWORD")
+_QUOTA_RE = re.compile(
+    r"usage limit|rate.?limit|quota|too many requests|\b429\b|insufficient (credit|balance|funds)",
+    re.IGNORECASE,
+)
+_NETWORK_RE = re.compile(
+    r"ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|getaddrinfo|dns error|"
+    r"name resolution|name or service not known|network is unreachable|fetch failed|unable to connect",
+    re.IGNORECASE,
+)
+_AUTH_RE = re.compile(r"\b40[13]\b|unauthori[sz]ed|forbidden|invalid api key|authentication", re.IGNORECASE)
+_GONE_RE = re.compile(r"\b(404|410)\b|model ?not ?found|no such model", re.IGNORECASE)
 # ANSI escape sequences (CSI colour/reset, OSC) that wrap CLI output.
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[()][0-9A-B]")
 
@@ -210,13 +247,6 @@ def error_message(value: Any, secrets: Sequence[str] = ()) -> str:
     return (text or "body error")[:200]
 
 
-def classify_body_error(payload: dict[str, Any], status: int, latency_ms: int,
-                        secrets: Sequence[str]) -> dict[str, Any]:
-    """Turn a provider error body into a redacted failure result."""
-    message = error_message(payload["error"], secrets)
-    return probe_result(False, status, message or "body error", latency_ms)
-
-
 # ---------------------------------------------------------------------------
 # Credentials
 # ---------------------------------------------------------------------------
@@ -327,43 +357,44 @@ def model_name(record: dict[str, Any]) -> str:
     return str(model.get("name") or model.get("llmstats_id") or "")
 
 
-def model_selected(record: dict[str, Any]) -> bool:
-    """True when the model clears the coding/agentic floor and is agent-ready."""
-    quality = record.get("quality")
-    if not isinstance(quality, dict):
-        return False
-    coding = as_number(quality.get("coding"))
-    agentic = as_number(quality.get("agentic"))
-    strong = (coding is not None and coding >= QUALITY_FLOOR) or (
-        agentic is not None and agentic >= QUALITY_FLOOR
-    )
-    if not strong:
-        return False
+def agent_ready(record: dict[str, Any]) -> bool:
+    """True when the catalogue marks the model agent-ready."""
     readiness = record.get("agent_readiness")
     return isinstance(readiness, dict) and readiness.get("status") is True
 
 
-def model_sort_key(record: dict[str, Any]) -> tuple[float, float, str]:
-    """Rank order: best coding, then best agentic, then name."""
-    quality = record.get("quality") if isinstance(record.get("quality"), dict) else {}
-    coding = as_number(quality.get("coding"))
-    agentic = as_number(quality.get("agentic"))
-    floor = float("-inf")
-    return (
-        -(coding if coding is not None else floor),
-        -(agentic if agentic is not None else floor),
-        model_name(record).casefold(),
-    )
+def score(record: dict[str, Any], field: str) -> float | None:
+    """One benchmark score of a catalogue record, or None."""
+    quality = record.get("quality")
+    return as_number(quality.get(field)) if isinstance(quality, dict) else None
 
 
-def select_models(catalogue: dict[str, Any]) -> list[dict[str, Any]]:
-    """The selected, agent-ready model records in ranked order."""
-    records = catalogue.get("models")
-    if not isinstance(records, list):
-        return []
-    selected = [record for record in records if isinstance(record, dict) and model_selected(record)]
-    selected.sort(key=model_sort_key)
-    return selected
+def model_sort_key(record: dict[str, Any]) -> tuple[float, float, float, str]:
+    """Rank order: intelligence, then coding, then agentic, then name."""
+    values = (score(record, field) for field in ("intelligence", "coding", "agentic"))
+    keys = [float("inf") if value is None else -value for value in values]
+    return keys[0], keys[1], keys[2], model_name(record).casefold()
+
+
+def select_models(catalogue: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """(lane, record) pairs: the ranked models in order, then the unproven ones."""
+    summary = catalogue.get("summary")
+    floor = as_number(summary.get("intelligence_floor")) if isinstance(summary, dict) else None
+    floor = QUALITY_FLOOR if floor is None else floor
+
+    def ready(key: str) -> list[dict[str, Any]]:
+        records = catalogue.get(key)
+        if not isinstance(records, list):
+            return []
+        return [r for r in records if isinstance(r, dict) and agent_ready(r)]
+
+    ranked = [
+        r for r in ready("models")
+        if (value := score(r, "intelligence")) is not None and value >= floor
+    ]
+    ranked.sort(key=model_sort_key)
+    unproven = sorted(ready("unproven"), key=model_sort_key)
+    return [("ranked", r) for r in ranked] + [("unproven", r) for r in unproven]
 
 
 # ---------------------------------------------------------------------------
@@ -372,17 +403,24 @@ def select_models(catalogue: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def probe_result(
-    available: bool | None,
-    http_status: int | None,
-    error: str | None,
+    state: str,
+    http_status: int | None = None,
+    error: str | None = None,
     latency_ms: int | None = None,
+    retry_after: int | None = None,
+    network: str | None = None,
 ) -> dict[str, Any]:
-    """The normalized probe result shape shared by child and parent."""
+    """The normalized probe result shape shared by child and parent.
+
+    ``network`` is "error" or "timeout" when no response was received at all.
+    """
     return {
-        "available": available,
+        "state": state,
         "http_status": http_status,
         "error": error,
         "latency_ms": latency_ms,
+        "retry_after": retry_after,
+        "network": network,
     }
 
 
@@ -401,67 +439,166 @@ def http_request(
             "model": route_model,
             "messages": [{"role": "user", "content": PROBE_PROMPT}],
             "max_tokens": PROBE_MAX_TOKENS,
+            "tools": [PROBE_TOOL],
             "temperature": 0,
+            "stream": False,
         },
         "timeout": timeout,
     }
 
 
+def load_providers() -> dict[str, dict[str, Any]]:
+    """Entries of model_providers.json by id; empty when it is absent or invalid."""
+    here = Path(__file__).resolve().parent
+    for path in (here / "model_providers.json", here.parent / "model_providers.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        entries = data.get("providers") if isinstance(data, dict) else data
+        if not isinstance(entries, list):
+            return {}
+        return {str(e.get("id")).lower(): e for e in entries if isinstance(e, dict) and e.get("id")}
+    return {}
+
+
+def url_origin(url: str) -> tuple[str, str, int] | None:
+    """(scheme, host, port) of an https URL, or None for anything else."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port or 443
+    except ValueError:
+        return None
+    if parts.scheme != "https" or not parts.hostname or parts.username:
+        return None
+    return parts.scheme, parts.hostname.lower(), port
+
+
 def plan_probe(
-    provider: str,
-    route_model: str,
+    route: dict[str, Any],
     credentials: dict[str, str],
     timeout: float,
+    providers: dict[str, dict[str, Any]],
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Build the child request for a route, or an immediate classification."""
-    key = provider.strip().lower()
-    if key == "openrouter":
-        token = credentials.get("OPENROUTER_API_KEY", "").strip()
-        if not token:
-            return None, probe_result(None, None, "no api key")
-        request = http_request(PROVIDER_BASES["openrouter"], route_model, timeout, token)
-        request["secrets"] = [token]
-        return request, None
-    if key == "kilo":
-        return http_request(PROVIDER_BASES["kilo"], route_model, timeout, None), None
-    if key == "blockrun":
-        return http_request(PROVIDER_BASES["blockrun"], route_model, timeout, None), None
-    if key == "opencode":
-        binary = credentials.get("OPENCODE_BIN", "").strip() or shutil.which("opencode") or ""
-        if not binary:
-            return None, probe_result(None, None, "no opencode binary")
-        if not os.path.isabs(binary):
-            return None, probe_result(None, None, "opencode binary is not an absolute path")
-        command = [binary, "run", "--standalone", "--archived", "--auto",
-                   "--model", f"opencode/{route_model}", PROBE_PROMPT]
-        request = {"mode": "cli", "command": command, "timeout": timeout}
-        # The CLI's stderr is captured into state, so every credential in the
-        # environment must be redactable, not just the OpenRouter token.
-        request["secrets"] = [value for value in credentials.values() if value]
-        return request, None
-    return None, probe_result(None, None, f"unsupported provider: {provider or 'unknown'}")
-
-
-def route_entry(route: dict[str, Any]) -> dict[str, Any]:
-    """The output record for one catalogue route, before probing."""
+    provider = str(route.get("provider") or "")
     route_model = str(route.get("route_model") or "")
-    return {
-        "provider": str(route.get("provider") or ""),
+    key = provider.strip().lower()
+    if key == "opencode" or route.get("client") == "opencode":
+        binary = opencode_binary(credentials)
+        if not binary:
+            return None, probe_result("unprobed", error="no opencode binary")
+        if not os.path.isabs(binary):
+            return None, probe_result("unprobed", error="opencode binary is not an absolute path")
+        command = [binary, "run", "--standalone", "--archived", "--auto",
+                   "--model", f"{(providers.get(key) or {}).get('opencode_provider') or key}/{route_model}",
+                   CLI_PROMPT]
+        request = {"mode": "cli", "command": command, "timeout": timeout}
+        # The CLI's stderr is captured into state, so every credential must be
+        # redactable, not just the OpenRouter token.
+        request["secrets"] = [
+            value for name, value in credentials.items()
+            if value and _SECRET_NAME_RE.search(name)
+        ]
+        return request, None
+    if key == "openrouter":
+        base, env_key = PROVIDER_BASES[key], "OPENROUTER_API_KEY"
+    elif key in PROVIDER_BASES:
+        base, env_key = PROVIDER_BASES[key], ""
+    else:
+        # The catalogue is not trusted to say where a key goes: host and key
+        # name must both match this provider's model_providers.json entry.
+        base = str(route.get("api_base") or "").rstrip("/")
+        env_key = str(route.get("env_key") or "")
+        entry = providers.get(key)
+        if not entry:
+            return None, probe_result("unsupported", error=f"unlisted provider: {provider or 'unknown'}")
+        origin = url_origin(base)
+        if origin is None or origin != url_origin(str(entry.get("base_url") or "")):
+            return None, probe_result("unsupported", error="api_base host differs from model_providers.json")
+        if env_key and env_key not in (entry.get("env_any") or []):
+            return None, probe_result("unsupported", error="env_key not listed in model_providers.json")
+    token = credentials.get(env_key, "").strip() if env_key else ""
+    if env_key and not token:
+        return None, probe_result("unprobed", error="no api key")
+    request = http_request(base, route_model, timeout, token or None)
+    if token:
+        request["secrets"] = [token]
+    return request, None
+
+
+def opencode_binary(credentials: dict[str, str]) -> str:
+    """Configured or discovered opencode executable, or an empty string."""
+    return credentials.get("OPENCODE_BIN", "").strip() or shutil.which("opencode") or ""
+
+
+def opencode_models(credentials: dict[str, str]) -> set[str] | None:
+    """"provider/model" ids from `opencode models`, or None when unavailable."""
+    binary = opencode_binary(credentials)
+    if not os.path.isabs(binary):
+        return None
+    try:
+        done = subprocess.run(
+            [binary, "models"], capture_output=True, text=True,
+            stdin=subprocess.DEVNULL, timeout=OPENCODE_MODELS_TIMEOUT, check=False,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return None
+    if done.returncode != 0:
+        return None
+    ids = {line.strip() for line in _ANSI_RE.sub("", done.stdout).splitlines()}
+    return {line for line in ids if "/" in line and " " not in line} or None
+
+
+def route_entry(route: dict[str, Any], callable_ids: set[str] | None,
+                opencode_provider: str | None = None) -> dict[str, Any]:
+    """The output record for one catalogue route, before probing.
+
+    ``callable_ids`` is what opencode can call; when unknown, only its own
+    provider is assumed.
+    """
+    provider = str(route.get("provider") or "")
+    route_model = str(route.get("route_model") or "")
+    # opencode may know a provider by another id (gemini is "google").
+    model_id = f"{opencode_provider or provider}/{route_model}"
+    can_call = provider == "opencode" if callable_ids is None else model_id in callable_ids
+    variant = route.get("variant")
+    invocations = {}
+    if can_call:
+        invocations["opencode"] = f"{model_id}#{variant}" if variant else model_id
+    entry = {
+        "provider": provider,
         "route_model": route_model,
         "model_name": str(route.get("model_name") or route_model),
+        "state": "unprobed",
         "available": None,
         "latency_ms": None,
         "http_status": None,
         "error": None,
         "last_probed": None,
+        "last_ok": None,
+        "next_probe_after": None,
+        "failures": 0,
+        "probe_day": None,
+        "probes_today": 0,
+        "key_present": None,
+        "invocations": invocations,
     }
+    for field in ("verification", "trains_on_prompts", "context", "variant", "client",
+                  "env_key", "limits", "match_method", "match_confidence"):
+        entry[field] = route.get(field)
+    # Benchmark joins done outside AA prefix these two with their source.
+    for field in ("match_method", "match_confidence"):
+        if entry[field] is None:
+            entry[field] = route.get(f"llmstats_{field}", route.get(f"stealthmark_{field}"))
+    return entry
 
 
 def verbose_line(entry: dict[str, Any]) -> str:
     """One stderr line describing a route probe outcome."""
     return (
         f"{entry.get('provider')}/{entry.get('route_model')} "
-        f"available={entry.get('available')} status={entry.get('http_status')} "
+        f"state={entry.get('state')} status={entry.get('http_status')} "
         f"latency_ms={entry.get('latency_ms')} error={entry.get('error')}"
     )
 
@@ -471,51 +608,128 @@ def verbose_line(entry: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def classify_http_error(status: int, latency_ms: int) -> dict[str, Any]:
-    """Map an HTTP error status to the documented classification.
+def retry_after_unix(headers: Any, now: float | None = None) -> int | None:
+    """When the provider says to come back: Retry-After or X-RateLimit-Reset."""
+    if headers is None:
+        return None
+    now = time.time() if now is None else now
+    for name in ("Retry-After", "X-RateLimit-Reset"):
+        text = str(headers.get(name) or "").strip()
+        if not text:
+            continue
+        try:
+            value = float(text)
+        except ValueError:
+            try:
+                value = parsedate_to_datetime(text).timestamp()
+            except (TypeError, ValueError, IndexError, OverflowError):
+                continue
+        if not math.isfinite(value) or value < 0:
+            continue
+        if value > 1e12:  # epoch milliseconds
+            value /= 1000
+        if value < 1e9:  # a delay, not a timestamp
+            value += now
+        return int(min(value, now + SLOW_RETRY_SECONDS))
+    return None
+
+
+def classify_http_error(status: int, latency_ms: int, text: str = "",
+                        headers: Any = None,
+                        secrets: Sequence[str] = ()) -> dict[str, Any]:
+    """Map an error status (and its body text) to a route state.
 
     A 401/403 is a problem with OUR credentials, not the route, so it is
-    reported as unknown (None) rather than dead -- otherwise one bad key would
-    mark every route of that provider dead.
+    "auth" rather than "gone" -- otherwise one bad key would mark every route of
+    that provider dead.
     """
+    retry = None
     if status in (401, 403):
-        return probe_result(None, status, "auth failed (provider key)", latency_ms)
-    if status == 429:
-        return probe_result(None, status, "rate limited", latency_ms)
-    if 500 <= status < 600:
-        return probe_result(None, status, "server error", latency_ms)
-    if 300 <= status < 400:
+        state, reason = "auth", "auth failed (provider key)"
+    elif status in (404, 410):
+        state, reason = "gone", f"http {status}"
+    elif status in (402, 429):
+        state, reason = "quota", "rate limited" if status == 429 else "payment required"
+        retry = retry_after_unix(headers)
+    elif status >= 500 or status == 408:
+        state, reason = "transient", "server error"
+        retry = retry_after_unix(headers) if status == 503 else None
+    elif _QUOTA_RE.search(text):
+        state, reason = "quota", "quota exhausted"
+        retry = retry_after_unix(headers)
+    elif status in (400, 422):
+        state, reason = "unsupported", f"http {status}"
+    elif 300 <= status < 400:
         # A same-host redirect was refused on purpose; anything else here is a
         # redirect the probe declined to follow rather than a dead route.
-        return probe_result(None, status, f"unfollowed redirect {status}", latency_ms)
-    return probe_result(None, status, f"http {status}", latency_ms)
+        state, reason = "transient", f"unfollowed redirect {status}"
+    else:
+        state, reason = "transient", f"http {status}"
+    detail = error_message(text, secrets) if text.strip() else ""
+    if detail:
+        reason = f"{reason}: {detail}"[:200]
+    return probe_result(state, status, reason, latency_ms, retry)
+
+
+def classify_body_error(error: Any, status: int, latency_ms: int, headers: Any,
+                        secrets: Sequence[str]) -> dict[str, Any]:
+    """Classify an error reported inside a 200 body, by its own code if any."""
+    message = error_message(error, secrets)
+    code = error.get("code", error.get("status")) if isinstance(error, dict) else None
+    try:
+        code = int(code)
+    except (TypeError, ValueError, OverflowError):
+        code = None
+    if code is not None and 400 <= code < 600:
+        result = classify_http_error(code, latency_ms, message, headers, secrets)
+        result["http_status"] = status
+        return result
+    state = "quota" if _QUOTA_RE.search(message) else "transient"
+    return probe_result(state, status, message, latency_ms)
+
+
+def tool_call_ok(message: dict[str, Any]) -> bool:
+    """True only when the first tool call is get_weather with a city string."""
+    try:
+        function = message["tool_calls"][0]["function"]
+        if function["name"] != PROBE_TOOL["function"]["name"]:
+            return False
+        arguments = function["arguments"]
+        if isinstance(arguments, str):
+            arguments = json.loads(arguments)
+        return bool(arguments["city"].strip())
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        return False
 
 
 def classify_chat_body(raw: bytes, status: int, latency_ms: int,
-                       secrets: Sequence[str] = ()) -> dict[str, Any]:
+                       secrets: Sequence[str] = (), headers: Any = None) -> dict[str, Any]:
     """Classify a 200 chat-completion body by its JSON shape."""
     try:
         payload = json.loads(raw.decode("utf-8", "replace"))
     except ValueError:
-        return probe_result(None, status, "invalid json body", latency_ms)
+        return probe_result("transient", status, "invalid json body", latency_ms)
     if not isinstance(payload, dict):
-        return probe_result(None, status, "invalid json body", latency_ms)
-    # A present-but-null "error" with no usable choices is not a success: the
-    # route answered, but not with a completion.
-    if "error" in payload and payload["error"] is not None:
-        return classify_body_error(payload, status, latency_ms, secrets)
+        return probe_result("transient", status, "invalid json body", latency_ms)
     choices = payload.get("choices")
-    if (
-        isinstance(choices, list)
-        and choices
-        and isinstance(choices[0], dict)
-        and isinstance(choices[0].get("message"), dict)
-    ):
-        # An empty message object is not evidence the route can generate.
-        if not choices[0]["message"]:
-            return probe_result(None, status, "empty message in body", latency_ms)
-        return probe_result(True, status, None, latency_ms)
-    return probe_result(None, status, "no choices in body", latency_ms)
+    choice = choices[0] if isinstance(choices, list) and choices else None
+    choice = choice if isinstance(choice, dict) else {}
+    error = payload.get("error")
+    if error is None:
+        error = choice.get("error")
+    if error is not None:
+        return classify_body_error(error, status, latency_ms, headers, secrets)
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        return probe_result("transient", status, "no choices in body", latency_ms)
+    if tool_call_ok(message):
+        return probe_result("ok", status, None, latency_ms)
+    if choice.get("finish_reason") in ("length", "error"):
+        reason = f"no tool call, finish_reason {choice['finish_reason']}"
+        return probe_result("transient", status, reason, latency_ms)
+    if message.get("content") or message.get("tool_calls"):
+        return probe_result("unsupported", status, "no usable tool call", latency_ms)
+    return probe_result("transient", status, "empty message in body", latency_ms)
 
 
 def run_http_probe(request: dict[str, Any], timeout: float,
@@ -523,7 +737,7 @@ def run_http_probe(request: dict[str, Any], timeout: float,
     """POST one chat-completion request and classify the response."""
     url = str(request.get("url") or "")
     if not url.startswith(("http://", "https://")):
-        return probe_result(None, None, "bad probe url")
+        return probe_result("unprobed", error="bad probe url")
     raw_headers = request.get("headers")
     headers = (
         {str(key): str(value) for key, value in raw_headers.items()}
@@ -538,21 +752,59 @@ def run_http_probe(request: dict[str, Any], timeout: float,
     try:
         with opener.open(prepared, timeout=timeout) as response:
             status = int(getattr(response, "status", 0) or response.getcode())
+            reply_headers = response.headers
             payload = response.read(MAX_BODY_BYTES)
     except CrossHostRedirect as exc:
-        return probe_result(None, exc.status, "unfollowed cross-host redirect")
+        return probe_result("transient", exc.status, "unfollowed cross-host redirect")
     except urllib.error.HTTPError as exc:
-        return classify_http_error(int(exc.code), elapsed_ms(started))
-    except TimeoutError:
-        return probe_result(None, None, "timeout")
-    except urllib.error.URLError as exc:
-        return probe_result(None, None, short_reason(exc.reason, secrets))
-    except OSError as exc:
-        return probe_result(None, None, short_reason(exc, secrets))
+        try:
+            text = exc.read(MAX_BODY_BYTES).decode("utf-8", "replace")
+        except (OSError, ValueError, AttributeError):
+            text = ""
+        return classify_http_error(int(exc.code), elapsed_ms(started), text, exc.headers, secrets)
+    except (urllib.error.URLError, OSError) as exc:
+        reason = short_reason(getattr(exc, "reason", exc), secrets)
+        kind = "timeout" if reason == "timeout" else "error"
+        return probe_result("transient", error=reason, network=kind)
     latency = elapsed_ms(started)
     if status != 200:
-        return probe_result(None, status, f"http {status}", latency)
-    return classify_chat_body(payload, status, latency, secrets)
+        return classify_http_error(status, latency, "", reply_headers)
+    return classify_chat_body(payload, status, latency, secrets, reply_headers)
+
+
+def classify_cli(returncode: int, stdout: str, stderr: str, secrets: Sequence[str] = (),
+                 own_provider: bool = True,
+                 latency_ms: int | None = None) -> dict[str, Any]:
+    """Classify a finished `opencode run` from its exit code and all its output."""
+    out = _ANSI_RE.sub("", stdout or "").strip()
+    if returncode == 0 and re.fullmatch(r"[\W_]*ok[\W_]*", out, re.IGNORECASE):
+        return probe_result("ok", latency_ms=latency_ms)
+    lines = _ANSI_RE.sub("", f"{stderr or ''}\n{stdout or ''}").splitlines()
+
+    def found(pattern: re.Pattern[str]) -> str:
+        line = next((line for line in lines if pattern.search(line)), "")
+        return first_line(line, secrets)
+
+    # A bwrap setup failure means the route was never reached.
+    bwrap = next((line for line in lines if line.startswith("bwrap:")), "")
+    if returncode != 0 and bwrap:
+        return probe_result("unprobed", error=first_line(bwrap, secrets))
+    for pattern, state in ((_QUOTA_RE, "quota"), (_NETWORK_RE, "transient"),
+                           (_AUTH_RE, "auth"), (_GONE_RE, "gone")):
+        reason = found(pattern)
+        if not reason:
+            continue
+        # The sandbox hides the user's config, so a third-party provider that is
+        # "not found" may only be unconfigured here.
+        if state == "gone" and not own_provider:
+            state = "unsupported"
+        return probe_result(state, error=reason, latency_ms=latency_ms,
+                            network="error" if pattern is _NETWORK_RE else None)
+    if returncode == 0:
+        reason = "no affirmative response" if out else "empty stdout"
+    else:
+        reason = first_line(stderr or "", secrets) or f"exit {returncode}"
+    return probe_result("transient", error=reason, latency_ms=latency_ms)
 
 
 def run_cli_probe(request: dict[str, Any], timeout: float,
@@ -562,8 +814,8 @@ def run_cli_probe(request: dict[str, Any], timeout: float,
     The CLI runs inside a PID namespace, which is the only reliable containment
     here: the namespace init is the CLI itself, so tearing it down takes every
     descendant with it, including one that called setsid().  When bwrap is
-    unavailable the route is reported as unknown rather than probed, because a
-    bare CLI probe could leave processes running after the sweep.
+    unavailable the route is left unprobed, because a bare CLI probe could leave
+    processes running after the sweep.
     """
     command = request.get("command")
     if (
@@ -571,16 +823,16 @@ def run_cli_probe(request: dict[str, Any], timeout: float,
         or not command
         or not all(isinstance(part, str) for part in command)
     ):
-        return probe_result(None, None, "bad probe command")
+        return probe_result("unprobed", error="bad probe command")
     # The binary must be an absolute path: a bare name would resolve through
     # PATH and a relative one could pick a workspace executable.
     if not os.path.isabs(command[0]):
-        return probe_result(None, None, "opencode binary is not an absolute path")
+        return probe_result("unprobed", error="opencode binary is not an absolute path")
     sandbox = build_cli_sandbox(os.getcwd())
     argv = namespace_command(command, sandbox)
     if argv is None:
         cleanup_cli_sandbox(sandbox)
-        return probe_result(None, None, "no pid namespace available (bwrap missing)")
+        return probe_result("unprobed", error="no pid namespace available (bwrap missing)")
     # bwrap registers its parent-death signal during startup, so a deadline that
     # lands before that registration cannot be caught by --die-with-parent. That
     # window is covered by the caller's process-group kill of this worker, not by
@@ -592,12 +844,13 @@ def run_cli_probe(request: dict[str, Any], timeout: float,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            errors="replace",
             start_new_session=True,
             env=sandbox["env"],
         )
     except OSError as exc:
         cleanup_cli_sandbox(sandbox)
-        return probe_result(None, None, short_reason(exc))
+        return probe_result("unprobed", error=short_reason(exc))
     # bwrap is the namespace init (PID 1 in the namespace) and --die-with-parent
     # ties its lifetime to this worker, so a deadline kill tears the tree down.
     timed_out = False
@@ -616,29 +869,14 @@ def run_cli_probe(request: dict[str, Any], timeout: float,
         close_pipes(process)
         cleanup_cli_sandbox(sandbox)
     latency = elapsed_ms(started)
+    own = "--model" not in command or command[command.index("--model") + 1].startswith("opencode/")
     if timed_out:
-        return probe_result(None, None, "timeout")
-    if process.returncode != 0:
-        captured = first_line(stderr or "", secrets)
-        # A bwrap setup failure means the route was never reached; reporting it
-        # as dead would be a false negative.
-        if captured.startswith("bwrap:"):
-            return probe_result(None, None, captured, latency)
-        # A quota / rate / usage-limit message is a transient provider-side
-        # condition, not a dead route: report unknown (None), not false.
-        lowered = captured.lower()
-        if any(word in lowered for word in ("usage limit", "rate limit", "quota", "too many requests")):
-            return probe_result(None, None, captured or f"exit {process.returncode}", latency)
-        reason = captured or f"exit {process.returncode}"
-        return probe_result(False, None, reason, latency)
-    # Success requires the model to actually answer: a non-empty stdout that
-    # does not contain an affirmative token is not proof of availability.
-    out = (stdout or "").strip()
-    if out and "ok" in out.lower():
-        return probe_result(True, None, None, latency)
-    if out:
-        return probe_result(None, None, "no affirmative response", latency)
-    return probe_result(False, None, "empty stdout", latency)
+        # The CLI retries quota errors until killed, so read what it printed.
+        result = classify_cli(1, stdout, stderr, secrets, own)
+        if result["state"] == "quota":
+            return result
+        return probe_result("transient", error="timeout", network="timeout")
+    return classify_cli(process.returncode, stdout, stderr, secrets, own, latency)
 
 
 def namespace_command(command: list[str], sandbox: dict[str, Any]) -> list[str] | None:
@@ -777,7 +1015,7 @@ def dispatch_probe(request: dict[str, Any], timeout: float,
         return run_http_probe(request, timeout, secrets)
     if mode == "cli":
         return run_cli_probe(request, timeout, secrets)
-    return probe_result(None, None, "bad probe request")
+    return probe_result("unprobed", error="bad probe request")
 
 
 def send_ready() -> None:
@@ -822,7 +1060,7 @@ def probe_one_main() -> int:
     try:
         result = dispatch_probe(request, timeout, secrets)
     except Exception as exc:  # noqa: BLE001 - the child must always answer
-        result = probe_result(None, None, f"probe crashed: {type(exc).__name__}")
+        result = probe_result("transient", error=f"probe crashed: {type(exc).__name__}")
     sys.stdout.write(json.dumps(result) + "\n")
     sys.stdout.flush()
     return 0
@@ -1040,15 +1278,20 @@ def reap_child(child: subprocess.Popen[bytes]) -> None:
 
 def normalize_probe_result(payload: dict[str, Any]) -> dict[str, Any]:
     """Coerce a child's JSON result into the documented types."""
-    available = payload.get("available")
-    status = payload.get("http_status")
+    def whole(key: str) -> int | None:
+        number = as_number(payload.get(key))
+        return None if number is None else int(number)
+
+    state = payload.get("state")
     error = payload.get("error")
-    latency = payload.get("latency_ms")
+    network = payload.get("network")
     return probe_result(
-        available if isinstance(available, bool) else None,
-        int(status) if isinstance(status, int) and not isinstance(status, bool) else None,
+        state if state in ("ok", "quota", "auth", "gone", "transient", "unsupported") else "unprobed",
+        whole("http_status"),
         str(error)[:200] if isinstance(error, str) and error else None,
-        int(latency) if isinstance(latency, (int, float)) and not isinstance(latency, bool) else None,
+        whole("latency_ms"),
+        whole("retry_after"),
+        network if network in ("error", "timeout") else None,
     )
 
 
@@ -1071,9 +1314,9 @@ def parse_probe_output(stdout: bytes, stderr: bytes,
             payload = json.loads(line)
         except ValueError:
             continue
-        if isinstance(payload, dict) and "available" in payload:
+        if isinstance(payload, dict) and "state" in payload:
             return normalize_probe_result(payload)
-    return probe_result(None, None, first_line(stderr, secrets) or "probe failed")
+    return probe_result("unprobed", error=first_line(stderr, secrets) or "probe failed")
 
 
 def failed_probe(
@@ -1088,7 +1331,10 @@ def failed_probe(
     if not already_killed:
         terminate_process_group(child)
     _out, err, _finished = read_streams(child, time.monotonic() + DRAIN_SECONDS)
-    return probe_result(None, None, first_line(err, secrets) or fallback)
+    reason = first_line(err, secrets) or fallback
+    if fallback == "request timeout":
+        return probe_result("transient", error=reason, network="timeout")
+    return probe_result("unprobed", error=reason)
 
 
 def probe_in_child(request: dict[str, Any], deadline: float,
@@ -1104,14 +1350,14 @@ def probe_in_child(request: dict[str, Any], deadline: float,
     request timeout; the sweep then continues with the next route.
     """
     if deadline - time.monotonic() <= 0.0:
-        return probe_result(None, None, "sweep deadline")
+        return probe_result("unprobed", error="sweep deadline")
     ready_r, ready_w = os.pipe()
     child: subprocess.Popen[bytes] | None = None
     try:
         try:
             child = spawn_probe_child(ready_w)
         except OSError as exc:
-            return probe_result(None, None, short_reason(exc))
+            return probe_result("unprobed", error=short_reason(exc))
         register_child(child)
         os.close(ready_w)
         ready_w = -1
@@ -1157,55 +1403,178 @@ def probe_in_child(request: dict[str, Any], deadline: float,
 # ---------------------------------------------------------------------------
 
 
-def probe_routes(
-    record: dict[str, Any],
-    credentials: dict[str, str],
-    deadline: float,
-    request_timeout: float,
-    verbose: bool,
-) -> tuple[list[dict[str, Any]], int]:
-    """Probe every route of one selected model; return (route records, probes run)."""
-    routes: list[dict[str, Any]] = []
-    probed = 0
-    raw_routes = record.get("free_routes")
-    for route in raw_routes if isinstance(raw_routes, list) else []:
-        if not isinstance(route, dict):
-            continue
-        entry = route_entry(route)
-        if str(route.get("verification") or "") != "zero-priced":
-            entry["error"] = "skipped: not zero-priced"
-        else:
-            request, immediate = plan_probe(
-                str(route.get("provider") or ""),
-                str(route.get("route_model") or ""),
-                credentials,
-                request_timeout,
-            )
-            if immediate is not None:
-                entry.update(immediate)
-            elif time.monotonic() >= deadline:
-                entry["error"] = "sweep deadline"
-            else:
-                entry.update(probe_in_child(request or {}, deadline, request_timeout))
-                entry["last_probed"] = utc_timestamp()
-                probed += 1
-        if verbose:
-            print(verbose_line(entry), file=sys.stderr)
-        routes.append(entry)
-    return routes, probed
+def parse_utc(value: Any) -> float:
+    """Unix time of a utc_timestamp() string; 0 when absent or malformed."""
+    try:
+        parsed = datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return 0.0
+    return parsed.replace(tzinfo=timezone.utc).timestamp()
+
+
+def previous_routes(state_path: Path) -> dict[tuple[str, str], dict[str, Any]]:
+    """Route records of the last published state, by (provider, route_model)."""
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        return {
+            (str(route["provider"]), str(route["route_model"])): route
+            for model in data["models"]
+            for route in model["routes"]
+        }
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def daily_cap(limits: Any) -> tuple[int, int | None]:
+    """(per-route cap, provider-wide cap or None) for probes per UTC day.
+
+    Probes never take more than a quarter of a declared requests-per-day limit,
+    which is shared by the whole provider unless its scope is "model".
+    """
+    limits = limits if isinstance(limits, dict) else {}
+    rpd = as_number(limits.get("rpd"))
+    if rpd is None:
+        return DAILY_PROBE_CAP, None
+    share = int(rpd) // 4
+    return min(DAILY_PROBE_CAP, share), None if limits.get("scope") == "model" else share
+
+
+def schedule(entry: dict[str, Any], result: dict[str, Any], now: float) -> None:
+    """Fold a probe result into a route entry and set when to probe it next."""
+    state = result["state"]
+    entry.update(
+        state=state, http_status=result["http_status"], error=result["error"],
+        latency_ms=result["latency_ms"],
+    )
+    if state == "ok":
+        entry["failures"] = 0
+        entry["last_ok"] = entry["last_probed"]
+        wait = DEFAULT_INTERVAL
+    elif state in ("quota", "transient"):
+        entry["failures"] += 1
+        wait = BACKOFF_SECONDS[min(entry["failures"], len(BACKOFF_SECONDS)) - 1]
+    else:
+        entry["failures"] = 0
+        wait = SLOW_RETRY_SECONDS
+    entry["next_probe_after"] = result["retry_after"] or int(now + wait)
+
+
+def derive_available(entry: dict[str, Any]) -> None:
+    """available: true for ok, false for gone, otherwise unknown."""
+    entry["available"] = {"ok": True, "gone": False}.get(entry["state"])
+
+
+class Sweep:
+    """One pass over the routes, sharing the previous state and probe budget."""
+
+    CARRIED = ("state", "http_status", "error", "latency_ms", "last_probed",
+               "next_probe_after", "failures")
+
+    def __init__(self, previous: dict[tuple[str, str], dict[str, Any]],
+                 credentials: dict[str, str], credentials_unix: float, deadline: float,
+                 request_timeout: float, verbose: bool,
+                 callable_ids: set[str] | None) -> None:
+        self.previous = previous
+        self.credentials = credentials
+        self.credentials_unix = credentials_unix
+        self.deadline = deadline
+        self.request_timeout = request_timeout
+        self.verbose = verbose
+        self.callable_ids = callable_ids
+        self.providers = load_providers()
+        self.today = utc_timestamp()[:10]
+        self.done: dict[tuple[str, str], dict[str, Any]] = {}
+        # "error", "timeout" or None (got an answer), one per probe run.
+        self.network: list[str | None] = []
+        self.spent: dict[str, int] = {}
+        for (provider, _model), old in previous.items():
+            if old.get("probe_day") == self.today:
+                self.spent[provider] = self.spent.get(provider, 0) + int(old.get("probes_today") or 0)
+
+    def offline(self) -> bool:
+        """True when every probe run failed without reaching a server.
+
+        A lone timeout is more likely one slow route than a dead network.
+        """
+        return (
+            bool(self.network)
+            and all(self.network)
+            and ("error" in self.network or len(self.network) > 1)
+        )
+
+    def route(self, route: dict[str, Any]) -> dict[str, Any]:
+        """The state entry for one catalogue route, probing it when due."""
+        listed = self.providers.get(str(route.get("provider") or "").lower()) or {}
+        entry = route_entry(route, self.callable_ids, listed.get("opencode_provider"))
+        key = (entry["provider"], entry["route_model"])
+        if key not in self.done:
+            self.fill(entry, route, self.previous.get(key) or {})
+            derive_available(entry)
+            self.done[key] = entry
+            if self.verbose:
+                print(verbose_line(entry), file=sys.stderr)
+        return self.done[key]
+
+    def fill(self, entry: dict[str, Any], route: dict[str, Any], old: dict[str, Any]) -> None:
+        """Set an entry's state from a new probe or from the previous one."""
+        entry["last_ok"] = old.get("last_ok")
+        if old.get("probe_day") == self.today:
+            entry["probe_day"] = self.today
+            entry["probes_today"] = int(old.get("probes_today") or 0)
+        verification = str(route.get("verification") or "")
+        if verification not in PROBED_VERIFICATIONS:
+            entry["error"] = f"skipped: {verification or 'unverified'} routes are never probed"
+            return
+        request, immediate = plan_probe(route, self.credentials, self.request_timeout, self.providers)
+        entry["key_present"] = bool((request or {}).get("secrets"))
+        if immediate is not None:
+            entry["state"], entry["error"] = immediate["state"], immediate["error"]
+            return
+        carried = {name: old[name] for name in self.CARRIED if name in old}
+        carried["failures"] = int(carried.get("failures") or 0)
+        now = time.time()
+        waiting = (as_number(old.get("next_probe_after")) or 0) > now
+        if old.get("state") == "auth" and (
+            old.get("key_present") != entry["key_present"]
+            or self.credentials_unix > parse_utc(old.get("last_probed"))
+        ):
+            waiting = False
+        route_cap, provider_cap = daily_cap(route.get("limits"))
+        spent = self.spent.get(entry["provider"], 0)
+        capped = entry["probes_today"] >= route_cap or (
+            provider_cap is not None and spent >= provider_cap
+        )
+        if waiting or capped or time.monotonic() >= self.deadline:
+            entry.update(carried)
+            if not old:
+                entry["error"] = "daily probe cap" if capped else "sweep deadline"
+            return
+        result = probe_in_child(request or {}, self.deadline, self.request_timeout)
+        if result["state"] == "unprobed":
+            entry.update(carried)
+            entry["error"] = result["error"]
+            return
+        entry["failures"] = carried["failures"]
+        entry["last_probed"] = utc_timestamp()
+        entry["probe_day"] = self.today
+        entry["probes_today"] += 1
+        self.spent[entry["provider"]] = spent + 1
+        self.network.append(result["network"])
+        schedule(entry, result, time.time())
 
 
 def best_route(routes: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Lowest-latency available route; null latencies sort last."""
+    """Best available route: one opencode can call, then lowest latency."""
     candidates = [route for route in routes if route.get("available") is True]
     if not candidates:
         return None
 
-    def sort_key(route: dict[str, Any]) -> tuple[int, int, str, str]:
-        """Prefer measured latency, then provider name, then route model."""
+    def sort_key(route: dict[str, Any]) -> tuple[int, int, int, str, str]:
+        """Prefer callable, measured latency, provider name, then route model."""
         latency = route.get("latency_ms")
         measured = isinstance(latency, int) and not isinstance(latency, bool)
         return (
+            0 if "opencode" in route.get("invocations", {}) else 1,
             0 if measured else 1,
             int(latency) if measured else 0,
             str(route.get("provider") or ""),
@@ -1220,28 +1589,30 @@ def best_route(routes: list[dict[str, Any]]) -> dict[str, Any] | None:
         # back into routes[] to find it.
         "last_probed": chosen.get("last_probed"),
         "latency_ms": chosen.get("latency_ms"),
+        "invocations": chosen.get("invocations", {}),
     }
 
 
 def model_entry(
-    record: dict[str, Any], routes: list[dict[str, Any]]
+    record: dict[str, Any], routes: list[dict[str, Any]],
+    lane: str = "ranked", rank: int | None = None,
 ) -> dict[str, Any]:
     """Build one output model record from a catalogue entry and its probes."""
     model = record.get("model") if isinstance(record.get("model"), dict) else {}
     quality = record.get("quality") if isinstance(record.get("quality"), dict) else {}
-    readiness = (
-        record.get("agent_readiness")
-        if isinstance(record.get("agent_readiness"), dict)
-        else {}
-    )
     return {
         "model": model_name(record),
         "llmstats_id": model.get("llmstats_id"),
-        "organization": model.get("organization"),
+        "organization": model.get("organization") or model.get("creator"),
         "coding": as_number(quality.get("coding")),
         "agentic": as_number(quality.get("agentic")),
         "intelligence": as_number(quality.get("intelligence")),
-        "agent_ready": readiness.get("status") is True,
+        "agent_ready": agent_ready(record),
+        "rank": rank,
+        "rank_basis": "intelligence",
+        "lane": lane,
+        "score_source": quality.get("score_source"),
+        "score_inherited_from": quality.get("score_inherited_from"),
         "routes": routes,
         "best_available_route": best_route(routes),
     }
@@ -1301,10 +1672,15 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     """Parse the documented command line."""
     parser = argparse.ArgumentParser(
         prog="free-models-probe.py",
-        description="Probe zero-priced free-model routes and write the junior-dev state file.",
+        description="Probe free-model routes and write the junior-dev state file.",
     )
     parser.add_argument("--catalogue", default=DEFAULT_CATALOGUE, help="catalogue JSON path")
     parser.add_argument("--state", default=DEFAULT_STATE, help="state JSON output path")
+    parser.add_argument(
+        "--previous-state",
+        default=None,
+        help="state to read probe schedules from, when --state is a temporary path",
+    )
     parser.add_argument("--env-file", default=DEFAULT_ENV_FILE, help="credentials env file")
     parser.add_argument(
         "--expect-sha256",
@@ -1348,27 +1724,47 @@ def run_sweep(argv: list[str]) -> int:
     except CatalogueError as exc:
         print(f"free-models-probe: {exc}", file=sys.stderr)
         return 3
+    # The environment wins over the env file.
     credentials = load_credentials(env_path, repo_env)
-    deadline = started + float(args.sweep_budget)
-    selected = select_models(catalogue)
+    credentials.update((name, value) for name, value in os.environ.items() if value.strip())
+    credentials_unix = 0.0
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    for path in (env_path, repo_env, Path(data_home) / "opencode" / "auth.json"):
+        try:
+            credentials_unix = max(credentials_unix, path.stat().st_mtime)
+        except OSError:
+            pass
+    sweep = Sweep(
+        previous_routes(Path(os.path.expanduser(args.previous_state or args.state))),
+        credentials, credentials_unix,
+        started + float(args.sweep_budget), float(args.request_timeout),
+        bool(args.verbose), opencode_models(credentials),
+    )
     models: list[dict[str, Any]] = []
-    routes_probed = 0
     try:
-        for record in selected:
-            routes, probed = probe_routes(
-                record,
-                credentials,
-                deadline,
-                float(args.request_timeout),
-                bool(args.verbose),
-            )
-            routes_probed += probed
-            models.append(model_entry(record, routes))
+        for position, (lane, record) in enumerate(select_models(catalogue), 1):
+            raw_routes = record.get("free_routes")
+            routes = [
+                sweep.route(route)
+                for route in (raw_routes if isinstance(raw_routes, list) else [])
+                if isinstance(route, dict)
+            ]
+            # Ranked models come first, so their position is their rank.
+            rank = position if lane == "ranked" else None
+            models.append(model_entry(record, routes, lane, rank))
     finally:
         # Whether the sweep finished, hit its deadline, or was interrupted, no
         # probe child may outlive this process.
         kill_live_children()
+    if sweep.offline():
+        print(
+            f"free-models-probe: all {len(sweep.network)} probes failed with network errors; "
+            f"keeping the previous state at {args.previous_state or state_path}",
+            file=sys.stderr,
+        )
+        return 5
     payload = {
+        "schema_version": 2,
         "generated_unix": int(time.time()),
         "catalogue_generated_unix": int(catalogue_unix),
         "catalogue_generation_id": "sha256:" + hashlib.sha256(raw_bytes).hexdigest(),
@@ -1377,7 +1773,7 @@ def run_sweep(argv: list[str]) -> int:
         "models": models,
     }
     write_json_atomic(state_path, payload)
-    print(json.dumps(summary_counts(models, routes_probed)))
+    print(json.dumps(summary_counts(models, len(sweep.network))))
     return 0
 
 
