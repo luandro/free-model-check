@@ -20,6 +20,8 @@ FIELDS = {
 }
 SECRET = "sk-test-not-a-real-key"
 ENTRIES = {e["id"]: e for e in fmp.load_providers()}
+# Not queried in the shipped registry; still the simplest bearer-key entry to test with.
+ZAI = {key: value for key, value in ENTRIES["zai"].items() if key != "not_queried"}
 
 
 def fixture(name):
@@ -112,12 +114,17 @@ class KeyedLists(unittest.TestCase):
 
     def test_no_key_means_no_request(self):
         calls = []
-        self.assertEqual(fmp.fetch_provider(ENTRIES["zai"], {}, getter({}, calls)), [])
+        self.assertEqual(fmp.fetch_provider(ZAI, {}, getter({}, calls)), [])
+        self.assertEqual(calls, [])
+
+    def test_zai_is_not_queried_as_shipped(self):
+        calls = []
+        self.assertEqual(fmp.fetch_provider(ENTRIES["zai"], {"ZAI_API_KEY": SECRET}, getter({}, calls)), [])
         self.assertEqual(calls, [])
 
     def test_zai_and_groq(self):
         doc = {"data": [{"id": "glm-4.7-flash"}, {"id": "glm-5.4"}]}
-        routes = fmp.fetch_provider(ENTRIES["zai"], {"ZAI_API_KEY": SECRET}, getter(doc))
+        routes = fmp.fetch_provider(ZAI, {"ZAI_API_KEY": SECRET}, getter(doc))
         self.assertEqual(ids(routes), ["glm-4.7-flash"])
         self.assertEqual(routes[0]["verification"], "zero-priced")
         doc = {"data": [{"id": "openai/gpt-oss-20b"}, {"id": "openai/gpt-oss-120b", "active": False}]}
@@ -131,12 +138,12 @@ class KeyedLists(unittest.TestCase):
             raise ValueError(f"rejected {headers['Authorization']}")
 
         with self.assertRaises(RuntimeError) as caught:
-            fmp.fetch_provider(ENTRIES["zai"], {"ZAI_API_KEY": SECRET}, boom)
+            fmp.fetch_provider(ZAI, {"ZAI_API_KEY": SECRET}, boom)
         self.assertNotIn(SECRET, str(caught.exception))
         self.assertIsNone(caught.exception.__cause__)
 
     def test_key_never_leaves_the_provider_host(self):
-        entry = dict(ENTRIES["zai"], list_url="https://example.invalid/models")
+        entry = dict(ZAI, list_url="https://example.invalid/models")
         calls = []
         with self.assertRaises(RuntimeError):
             fmp.fetch_provider(entry, {"ZAI_API_KEY": SECRET}, getter({}, calls))

@@ -69,6 +69,7 @@
       "opencode_provider": "zai",
       "source_url": "https://docs.z.ai/guides/overview/pricing.md",
       "verified_on": "2026-12-22",
+      "not_queried": "its model list omits the free Flash models its pricing page documents, so they cannot be confirmed",
       "models": [
         {
           "id": "glm-4.7-flash",

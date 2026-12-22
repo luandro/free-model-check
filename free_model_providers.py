@@ -191,7 +191,9 @@ def _aihubmix(entry: dict[str, Any], doc: Any) -> list[dict[str, Any]]:
             {
                 "id": row.get("model_id"),
                 "name": row.get("model_name"),
-                "base_model": row.get("variant_of"),
+                # "coding-glm-4.7" is AIHubMix's own route name for glm-4.7, as its
+                # variant_of shows where it is filled in. It is often left empty.
+                "base_model": re.sub(r"^coding-", "", str(row.get("variant_of") or row.get("model_id") or "")),
                 "context": _context(row.get("context_length")),
                 "tool_call": row.get("tool_call") if isinstance(row.get("tool_call"), bool) else None,
                 "limits": _prose_limits(str(row.get("desc") or "")),
