@@ -104,6 +104,18 @@ class Cache:
         self._clock = clock
         self._sleep = sleep
 
+    def has(self, name: str, url: str) -> bool:
+        """Whether a usable stored copy of `url` exists."""
+        stem, digest = self._key(name, url)
+        return (self.offline or not self.refresh) and self._load(stem, digest) is not None
+
+    @staticmethod
+    def _key(name: str, url: str) -> tuple[str, str]:
+        # The URL is part of the file name, so pages that differ only in their
+        # query do not overwrite each other. Only its hash reaches the disk.
+        digest = hashlib.sha256(url.encode("utf-8")).hexdigest()
+        return f"{re.sub(r'[^A-Za-z0-9._-]', '_', name)}.{digest[:12]}", digest
+
     def get(
         self,
         name: str,
@@ -124,10 +136,7 @@ class Cache:
         if policy not in ("scores", "prices"):
             raise ValueError(f"unknown cache policy: {policy!r}")
         headers = dict(headers or {})
-        # The URL is part of the file name, so pages that differ only in their
-        # query do not overwrite each other. Only its hash reaches the disk.
-        digest = hashlib.sha256(url.encode("utf-8")).hexdigest()
-        stem = f"{re.sub(r'[^A-Za-z0-9._-]', '_', name)}.{digest[:12]}"
+        stem, digest = self._key(name, url)
         stored = None if self.refresh and not self.offline else self._load(stem, digest)
         now = int(self._clock())
 

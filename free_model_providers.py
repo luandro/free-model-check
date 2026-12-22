@@ -267,6 +267,13 @@ ADAPTERS: dict[str, Callable[[dict[str, Any], Any], list[dict[str, Any]]]] = {
 }
 
 
+def queryable(entry: dict[str, Any], environ: Mapping[str, str]) -> bool:
+    """Whether fetch_provider would send a request for this entry."""
+    if not entry.get("adapter") or entry.get("not_queried") or _attestation_missing(entry, environ):
+        return False
+    return entry.get("list_auth", "none") == "none" or _present_key(entry, environ) is not None
+
+
 def fetch_provider(
     entry: dict[str, Any],
     environ: Mapping[str, str] | None = None,
@@ -280,12 +287,10 @@ def fetch_provider(
     outside tests, because the default refuses cross-host redirects.
     """
     environ = os.environ if environ is None else environ
-    if entry.get("not_queried") or _attestation_missing(entry, environ):
+    if not queryable(entry, environ):
         return []
     present = _present_key(entry, environ)
     needs_key = entry.get("list_auth", "none") != "none"
-    if needs_key and present is None:
-        return []
     key = environ[present].strip() if needs_key else ""
     headers = _auth_headers(entry, key)
     try:

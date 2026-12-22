@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -55,8 +56,10 @@ class Run(unittest.TestCase):
             raise RuntimeError("feed down")
 
         argv = ["f", "--aa-api-key", "test", "--require-agent-ready", "--skip-stealthmark",
-                "--skip-llmstats", "--output-prefix", self.prefix]
-        with mock.patch.object(f, "http_get_json", fake_json), \
+                "--skip-llmstats", "--output-prefix", self.prefix, "--cache-dir", self.prefix + "-cache"]
+        # An empty environment: a real provider key here would mean a real request.
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(f, "http_get_json", fake_json), \
                 mock.patch.object(f, "http_get_bytes", side_effect=RuntimeError("feed down")), \
                 mock.patch.object(sys, "argv", argv), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):

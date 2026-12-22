@@ -10,7 +10,8 @@ free_model_filter.py
 
 Build a live shortlist of strong free LLM routes by combining:
   1) live free-route feeds (F24 SALES LiteLLM YAML, OpenRouter zero-priced
-     models, the OpenCode provider catalogue, the Kilo Gateway and BlockRun)
+     models, the OpenCode provider catalogue, the Kilo Gateway, BlockRun and
+     the providers in model_providers.json)
   2) Artificial Analysis benchmark scores
   3) models.dev capability metadata (context, tool calling, reasoning, modalities)
 
@@ -31,6 +32,9 @@ What counts as free:
                    absent pricing object is not proof), and every other amount in
                    the object must be zero too. Only these routes are listed by
                    default.
+    "quota-free"   A provider documents the model as free within a quota, but
+                   the same key can be billed. Listed only once the operator
+                   names the provider in FREE_MODELS_UNBILLED.
     "free-tier"    The F24 SALES feed maps to vendor endpoints such as
                    generativelanguage.googleapis.com or api.river.ai using the
                    operator's own key. Its "free" claim is a scanner assertion,
@@ -45,6 +49,12 @@ What counts as free:
     models.dev lags: it listed 47 zero-cost OpenCode models while the provider
     published 10, and kept a zero-cost id for a model the provider now sells at
     $1.25/$4.25 per million tokens.
+
+Caching:
+    Benchmark data is cached (12-24 h, served stale for up to 7 days when its
+    source fails). Price data is reused only after the server answers 304.
+    --offline builds from the cache alone and marks the result unusable for
+    probing; --refresh, --no-cache and --cache-dir control the cache.
 
 Intelligence floor:
     --min-intelligence (default 25) hides any model with a known Artificial
@@ -168,6 +178,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import defaultdict
+from concurrent.futures import Executor, ThreadPoolExecutor
 from dataclasses import dataclass, asdict
 from decimal import Decimal
 from pathlib import Path
@@ -177,6 +188,17 @@ try:
     import yaml  # type: ignore
 except ImportError:
     yaml = None
+
+# Both are optional so this file still works when copied on its own: it then
+# fetches directly and knows only the original five sources.
+try:
+    import free_model_cache
+except ImportError:
+    free_model_cache = None
+try:
+    import free_model_providers
+except ImportError:
+    free_model_providers = None
 
 
 DEFAULT_F24_URL = "https://www.f24-sales.com/litellm-config.yaml"
@@ -194,6 +216,22 @@ DEFAULT_STEALTH_URL = "https://stealthmodels.com/data/v1/benchmarks-page.json"
 # known score below this are hidden; override per run with --min-intelligence.
 DEFAULT_MIN_INTELLIGENCE = 25.0
 USER_AGENT = "free-model-filter/1.0 (+https://artificialanalysis.ai/)"
+
+# Sources whose data is a benchmark or capability description, with the seconds a
+# cached copy is used without asking again. Every other source is a price feed:
+# nothing it says is reused unless the server confirms it with a 304.
+SOURCE_CACHE = {
+    "artificialanalysis": ("scores", 12 * 3600),
+    "llm-stats": ("scores", 12 * 3600),
+    "stealthmark": ("scores", 24 * 3600),
+    "models.dev": ("scores", 24 * 3600),
+}
+FETCH_WORKERS = 8
+
+# Set by main() for the duration of one run.
+CACHE: Any = None
+FETCHED: dict[tuple[str, str], tuple[int, int, bool, str | None]] = {}
+PRICED: set[tuple[str, str]] = set()  # (provider, route_model) shown with a price
 
 # Words that often identify the serving gateway rather than the underlying model.
 PROVIDER_PREFIXES = {
@@ -282,13 +320,46 @@ def eprint(*args: Any, **kwargs: Any) -> None:
     print(*args, file=sys.stderr, **kwargs)
 
 
-def http_get_bytes(url: str, headers: dict[str, str] | None = None, timeout: int = 30) -> bytes:
+class _SameHostRedirects(urllib.request.HTTPRedirectHandler):
+    # urllib forwards request headers, keys included, to wherever it is sent.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        if (new.scheme, new.netloc.lower()) != (old.scheme, old.netloc.lower()):
+            raise urllib.error.HTTPError(req.full_url, code, "cross-host redirect refused", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open(request: urllib.request.Request, timeout: float = 30) -> Any:
+    if any(re.search(r"auth|key|token|cookie", name, re.I) for name, _ in request.header_items()):
+        return urllib.request.build_opener(_SameHostRedirects).open(request, timeout=timeout)
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
+def http_get_bytes(
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: int = 30,
+    *,
+    source: str | None = None,
+    policy: tuple[str, int] | None = None,
+    check: Any = None,
+) -> bytes:
     req_headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
     if headers:
         req_headers.update(headers)
+    if CACHE is not None and source:
+        kind, ttl = policy or SOURCE_CACHE.get(source, ("prices", 0))
+        entry = CACHE.get(
+            source, url, kind, ttl=ttl, headers=req_headers, timeout=timeout, opener=_open, check=check
+        )
+        held = FETCHED.get((source, url))
+        # A failed refetch must not mark a copy stale that was just confirmed.
+        if held is None or held[2] or not entry.stale:
+            FETCHED[(source, url)] = (entry.fetched_unix, entry.validated_unix, entry.stale, entry.error)
+        return entry.body
     req = urllib.request.Request(url, headers=req_headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
+        with _open(req, timeout=timeout) as response:
             return response.read()
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", "replace")[:500]
@@ -303,8 +374,12 @@ def http_get_json(
     timeout: int = 30,
     *,
     exact_numbers: bool = False,
+    source: str | None = None,
+    policy: tuple[str, int] | None = None,
 ) -> Any:
-    raw = http_get_bytes(url, headers=headers, timeout=timeout)
+    raw = http_get_bytes(
+        url, headers=headers, timeout=timeout, source=source, policy=policy, check=json.loads
+    )
     try:
         # exact_numbers keeps JSON fractions as Decimal so a published price like
         # 1e-999 cannot underflow to 0.0 while decoding and pass as free.
@@ -472,7 +547,11 @@ def fetch_f24(args: argparse.Namespace) -> list[FreeRoute]:
         raw = p.read_bytes()
         doc = load_yaml_bytes(raw, str(p))
     else:
-        raw = http_get_bytes(args.f24_url)
+        raw = http_get_bytes(
+            args.f24_url,
+            source="f24",
+            check=lambda body: extract_f24_routes(load_yaml_bytes(body, args.f24_url)),
+        )
         doc = load_yaml_bytes(raw, args.f24_url)
     return extract_f24_routes(doc)
 
@@ -552,6 +631,30 @@ def prices_all_zero(mapping: Any, required: tuple[tuple[str, ...], ...] = ()) ->
         if not present or not price_zero(value):
             return False
     return _all_amounts_zero(mapping)
+
+
+def has_nonzero_price(value: Any) -> bool:
+    """True when pricing data shows an amount above zero."""
+    if isinstance(value, dict):
+        return any(
+            has_nonzero_price(item)
+            for key, item in value.items()
+            if key not in PRICE_THRESHOLD_SCALARS or isinstance(item, (dict, list))
+        )
+    if isinstance(value, list):
+        return any(has_nonzero_price(item) for item in value)
+    if value is None or isinstance(value, bool):
+        return False
+    try:
+        # Negative prices are placeholders for "varies", not a fee.
+        return Decimal(str(value).strip()) > 0
+    except (ArithmeticError, ValueError):
+        return False
+
+
+def note_priced(provider: str, route_model: Any, amounts: Any) -> None:
+    if clean_text(route_model) and has_nonzero_price(amounts):
+        PRICED.add((provider, clean_text(route_model)))
 
 
 EFFORT_RANK = {"minimal": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5}
@@ -660,7 +763,7 @@ def _openrouter_free_rejection(entry: dict[str, Any]) -> str | None:
 
 
 def fetch_openrouter_routes(base_url: str) -> list[FreeRoute]:
-    doc = http_get_json(base_url, headers={"Accept": "application/json"}, exact_numbers=True)
+    doc = http_get_json(base_url, headers={"Accept": "application/json"}, exact_numbers=True, source="openrouter")
     entries = doc.get("data") if isinstance(doc, dict) else doc
     if not isinstance(entries, list):
         raise RuntimeError("Unexpected OpenRouter models response shape")
@@ -669,6 +772,7 @@ def fetch_openrouter_routes(base_url: str) -> list[FreeRoute]:
         if not isinstance(entry, dict):
             continue
         pricing = entry.get("pricing")
+        note_priced("openrouter", entry.get("id"), pricing)
         if not isinstance(pricing, dict):
             continue
         # OpenRouter bills per token for text; prompt and completion must both be
@@ -709,12 +813,14 @@ def fetch_kilo_routes(base_url: str) -> list[FreeRoute]:
     ``openrouter/free``): they resolve to a different model per request, so a
     score attached to them would describe nothing.
     """
-    doc = http_get_json(base_url, headers={"Accept": "application/json"}, exact_numbers=True)
+    doc = http_get_json(base_url, headers={"Accept": "application/json"}, exact_numbers=True, source="kilo")
     entries = doc.get("data") if isinstance(doc, dict) else doc
     if not isinstance(entries, list):
         raise RuntimeError("Unexpected Kilo models response shape")
     routes: list[FreeRoute] = []
     for entry in entries:
+        if isinstance(entry, dict):
+            note_priced("kilo", entry.get("id"), entry.get("pricing"))
         if not isinstance(entry, dict) or entry.get("isFree") is not True:
             continue
         rid = clean_text(entry.get("id"))
@@ -818,7 +924,7 @@ def fetch_blockrun_routes(base_url: str) -> list[FreeRoute]:
     route is therefore only as specific as its model id, which is fine for a
     catalogue entry but must not be trusted for per-model availability counts.
     """
-    doc = http_get_json(base_url, headers={"Accept": "application/json"}, exact_numbers=True)
+    doc = http_get_json(base_url, headers={"Accept": "application/json"}, exact_numbers=True, source="blockrun")
     entries = doc.get("data") if isinstance(doc, dict) else doc
     if not isinstance(entries, list):
         raise RuntimeError("Unexpected BlockRun models response shape")
@@ -826,6 +932,7 @@ def fetch_blockrun_routes(base_url: str) -> list[FreeRoute]:
     for entry in entries:
         if not isinstance(entry, dict):
             continue
+        note_priced("blockrun", entry.get("id"), entry.get("pricing"))
         route = _blockrun_route(entry)
         if route is None:
             continue
@@ -887,7 +994,15 @@ def fetch_opencode_routes(base_url: str, provider_id: str = "opencode") -> list[
     its entries are marked "mirror-listed" because a mirror cannot confirm what the
     provider charges today.
     """
-    doc = http_get_json(base_url, headers={"Accept": "application/json"}, exact_numbers=True)
+    # A models.dev document is never evidence of a price, so it may be cached.
+    mirror_url = urllib.parse.urlsplit(base_url).hostname == "models.dev"
+    doc = http_get_json(
+        base_url,
+        headers={"Accept": "application/json"},
+        exact_numbers=True,
+        source="opencode",
+        policy=SOURCE_CACHE["models.dev"] if mirror_url else None,
+    )
     entries = doc.get("data") if isinstance(doc, dict) else None
     mirrored = False
     if not isinstance(entries, list):
@@ -903,6 +1018,8 @@ def fetch_opencode_routes(base_url: str, provider_id: str = "opencode") -> list[
         if not isinstance(entry, dict):
             continue
         cost = entry.get("cost")
+        if not mirrored:
+            note_priced(provider_id, entry.get("id"), cost)
         if not isinstance(cost, dict):
             continue
         # The provider publishes the per-token prices under cost.text; the mirror
@@ -968,7 +1085,11 @@ def fetch_aa_models(
         )
         if verbose:
             eprint(f"Fetching Artificial Analysis page {page} ...")
-        payload = http_get_json(page_url, headers={"x-api-key": api_key, "Accept": "application/json"})
+        payload = http_get_json(
+            page_url,
+            headers={"x-api-key": api_key, "Accept": "application/json"},
+            source="artificialanalysis",
+        )
         if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
             raise RuntimeError("Unexpected Artificial Analysis response shape")
         rows.extend([r for r in payload["data"] if isinstance(r, dict)])
@@ -1371,7 +1492,7 @@ def fetch_stealthmark(url: str) -> tuple[list[dict[str, Any]], str | None]:
     is returned for the summary instead of raising.
     """
     try:
-        doc = http_get_json(url, headers={"Accept": "application/json"})
+        doc = http_get_json(url, headers={"Accept": "application/json"}, source="stealthmark")
     except Exception as exc:  # noqa: BLE001 - best-effort enrichment
         return [], str(exc)
     entries = parse_stealthmark(doc)
@@ -1752,9 +1873,23 @@ def fetch_llmstats(url: str, attempts: int = 3) -> tuple[list[dict[str, Any]], s
     merged: dict[str, dict[str, Any]] = {}
     last_error: str | None = None
 
+    def usable(body: bytes) -> None:
+        if not parse_llmstats_models(body.decode("utf-8", "replace")):
+            raise ValueError("no model rows were recognized")
+
+    # With a cached copy one read is enough; without one, sample as before.
+    cached = CACHE is not None and CACHE.has("llm-stats", url)
+
     for attempt in range(max(1, attempts)):
         try:
-            html = http_get_bytes(url, headers={"Accept": "text/html"}).decode("utf-8", "replace")
+            html = http_get_bytes(
+                url,
+                headers={"Accept": "text/html"},
+                source="llm-stats",
+                # Later samples must reach the server, not the copy just stored.
+                policy=("scores", 0) if attempt and not cached else None,
+                check=usable,
+            ).decode("utf-8", "replace")
         except Exception as exc:  # noqa: BLE001 - best-effort enrichment
             last_error = str(exc)
             continue
@@ -1776,6 +1911,8 @@ def fetch_llmstats(url: str, attempts: int = 3) -> tuple[list[dict[str, Any]], s
             for key, value in row.items():
                 if held.get(key) is None and value is not None:
                     held[key] = value
+        if cached:
+            break
         if attempt + 1 < max(1, attempts):
             time.sleep(2)
 
@@ -3110,6 +3247,11 @@ def route_source_label(source: str) -> str:
         "opencode": "OpenCode provider catalogue (zero-priced)",
         "kilo": "Kilo Gateway public models API (zero-priced)",
         "blockrun": "BlockRun public models API (zero-priced)",
+        "aihubmix": "AIHubMix public models API (zero-priced)",
+        "zenmux": "ZenMux public models API (zero-priced)",
+        "zai": "Z.ai model list (documented free models)",
+        "gemini": "Gemini model list (quota-free)",
+        "groq": "Groq model list (quota-free)",
     }.get(clean_text(source).lower(), clean_text(source) or "unknown")
 
 
@@ -3592,6 +3734,8 @@ def _provider_labels(routes: list[dict[str, Any]]) -> list[str]:
             label += "*"
         elif route.get("stale_mirror"):
             label += "†"
+        elif route.get("verification") == "quota-free":
+            label += "‡"
         labels.append(label)
     return list(dict.fromkeys(labels))
 
@@ -3602,12 +3746,14 @@ def _print_verification_footnote(route_groups: list[list[dict[str, Any]]]) -> No
         print("* free-tier claim: your provider key is used and usage may bill at list price.")
     if any(route.get("stale_mirror") for route in routes):
         print("† mirror-listed: a third-party mirror claims zero cost; the provider does not confirm it.")
+    if any(route.get("verification") == "quota-free" for route in routes):
+        print("‡ quota-free: free within the provider's quota only; you attested the account is not billed.")
 
 
 def _fit_labels(labels: list[str], width: int) -> str:
     """Fit provider labels into `width` characters, keeping markers attached.
 
-    A `*`/`†` belongs to the provider it follows, so truncation only ever shortens
+    A `*`/`†`/`‡` belongs to the provider it follows, so truncation only ever shortens
     the last label that still fits and keeps that label's own marker.
     """
     out = ""
@@ -3616,15 +3762,15 @@ def _fit_labels(labels: list[str], width: int) -> str:
         if len(candidate) <= width:
             out = candidate
             continue
-        marker = "".join(m for m in ("*", "†") if m in label)
+        marker = "".join(m for m in ("*", "†", "‡") if m in label)
         room = width - len(out) - (1 if out else 0) - len(marker)
         if room <= 0:
             if not out:
                 # Never return an empty column: the first label is simply cut.
-                out = (marker + label.rstrip("*†"))[:width]
+                out = (marker + label.rstrip("*†‡"))[:width]
             break
         prefix = f"{out}/" if out else ""
-        out = f"{prefix}{label.rstrip('*†')[:room]}{marker}"
+        out = f"{prefix}{label.rstrip('*†‡')[:room]}{marker}"
         break
     return out
 
@@ -3852,7 +3998,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--source",
         choices=SOURCE_CHOICES,
         default="all",
-        help="Where free routes are discovered from: all, f24, openrouter, opencode, kilo, or blockrun (default: all)",
+        help=f"Where free routes are discovered from: {', '.join(SOURCE_CHOICES)} (default: all)",
     )
     p.add_argument("--source-url", help="Override the discovery URL for a single --source (not usable with --source all)")
     p.add_argument(
@@ -3960,6 +4106,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--output-prefix", default="free_models", help="Output path prefix")
     p.add_argument("--previous", help="Previous catalogue JSON to compare with (default: the output file)")
+    p.add_argument("--cache-dir", help="HTTP cache directory (default: the XDG cache directory)")
+    p.add_argument("--no-cache", action="store_true", help="Fetch everything directly and store nothing")
+    p.add_argument("--refresh", action="store_true", help="Ignore cached responses and fetch again")
+    p.add_argument("--offline", action="store_true", help="Build from cached responses only; the result is marked unusable")
     p.add_argument("--verbose", action="store_true")
     p.add_argument("--self-test", action="store_true", help="Run built-in matching/filter tests without network access")
     return p
@@ -4654,51 +4804,146 @@ def run_self_test() -> int:
     return 0
 
 
-SOURCE_CHOICES = ("all", "f24", "openrouter", "opencode", "kilo", "blockrun")
+def queryable_providers() -> list[dict[str, Any]]:
+    """Registry entries that have an adapter; empty without the registry."""
+    if free_model_providers is None:
+        return []
+    try:
+        entries = free_model_providers.load_providers()
+    except (OSError, ValueError, KeyError):
+        return []
+    return [e for e in entries if e.get("adapter") and not e.get("not_queried")]
+
+
+PROVIDER_SOURCES = {entry["id"]: entry for entry in queryable_providers()}
+FEED_SOURCES = ("f24", "openrouter", "opencode", "kilo", "blockrun")
+SOURCE_CHOICES = ("all", *FEED_SOURCES, *PROVIDER_SOURCES)
+
+
+def fetch_provider_routes(entry: dict[str, Any], args: argparse.Namespace) -> list[FreeRoute]:
+    """Free routes of one registry provider as FreeRoutes."""
+    source = entry["id"]
+    if args.source_url:
+        entry = dict(entry, list_url=args.source_url)
+    http_get = None
+    if entry.get("list_auth", "none") == "none":
+
+        def http_get(url: str, headers: dict[str, str] | None = None) -> Any:
+            doc = http_get_json(url, headers={"Accept": "application/json"}, exact_numbers=True, source=source)
+            for row in (doc.get("data") or []) if isinstance(doc, dict) else []:
+                if not isinstance(row, dict):
+                    continue
+                tiers = row.get("pricings")
+                lines = row.get("pricing_lines")
+                amounts = [row.get("pricing")]
+                if isinstance(tiers, dict):
+                    amounts += [t.get("value") for v in tiers.values() if isinstance(v, list) for t in v if isinstance(t, dict)]
+                if isinstance(lines, list):
+                    amounts += [x.get("cost_usd") for x in lines if isinstance(x, dict)]
+                note_priced(source, row.get("model_id") or row.get("id"), amounts)
+            return doc
+
+    elif CACHE is not None and CACHE.offline:
+        # The provider module's own fetch is used for keyed lists, uncached.
+        raise RuntimeError("offline: model lists that need a key are never cached")
+
+    routes = []
+    for index, item in enumerate(free_model_providers.fetch_provider(entry, os.environ, http_get)):
+        routes.append(
+            FreeRoute(
+                provider=item["provider"],
+                route_model=item["route_model"],
+                model_name=item["model_name"],
+                api_base=item["api_base"],
+                aliases=item["aliases"],
+                raw_index=index,
+                source=source,
+                metadata={
+                    "id": item["route_model"],
+                    "name": item["model_name"],
+                    "limit": {"context": item["context"]},
+                    "tool_call": item["tool_call"],
+                },
+                verification=item["verification"],
+                trains_on_prompts=item["trains_on_prompts"],
+                trains_source=item["trains_source"],
+                client=item["client"],
+                env_key=item["env_key"],
+                limits=item["limits"],
+            )
+        )
+    return routes
+
+
+def fetch_source(source: str, args: argparse.Namespace) -> list[FreeRoute]:
+    if source == "f24":
+        return fetch_f24(args)
+    if source == "openrouter":
+        return fetch_openrouter_routes(args.source_url or DEFAULT_OPENROUTER_URL)
+    if source == "kilo":
+        return fetch_kilo_routes(args.source_url or DEFAULT_KILO_URL)
+    if source == "blockrun":
+        return fetch_blockrun_routes(args.source_url or DEFAULT_BLOCKRUN_URL)
+    if source == "opencode":
+        return fetch_opencode_routes(args.source_url or DEFAULT_OPENCODE_URL)
+    return fetch_provider_routes(PROVIDER_SOURCES[source], args)
+
+
+def source_status(source: str, error: str | None = None) -> dict[str, Any]:
+    """summary.sources entry for one source, from what was fetched for it."""
+    if error is not None:
+        return {"ok": False, "error": error, "fetched_unix": None, "validated_unix": None, "stale": False}
+    seen = [value for (name, _url), value in list(FETCHED.items()) if name == source]
+    now = int(time.time())
+    # Nothing recorded means it was read directly, just now.
+    seen = seen or [(now, now, False, None)]
+    return {
+        "ok": True,
+        "error": next((e for _, _, _, e in seen if e), None),
+        "fetched_unix": min(v[0] for v in seen),
+        "validated_unix": min(v[1] for v in seen),
+        "stale": any(v[2] for v in seen),
+    }
 
 
 def collect_routes(
     args: argparse.Namespace,
+    pool: Executor | None = None,
 ) -> tuple[list[FreeRoute], dict[str, int], list[str], dict[str, dict[str, Any]]]:
     """Gather free routes from every requested source.
 
     A single feed being down should not hide models available elsewhere, so
     per-source failures are collected and reported instead of aborting.
     """
+    if pool is None:
+        with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as own:
+            return collect_routes(args, own)
     sources = SOURCE_CHOICES[1:] if args.source == "all" else (args.source,)
+    # A provider without its key or attestation is not queried, which is not a failure.
+    sources = tuple(
+        s for s in sources
+        if s not in PROVIDER_SOURCES or free_model_providers.queryable(PROVIDER_SOURCES[s], os.environ)
+    )
     routes: list[FreeRoute] = []
     counts: dict[str, int] = {}
     errors: list[str] = []
     status: dict[str, dict[str, Any]] = {}
 
-    for source in sources:
+    futures = [(source, pool.submit(fetch_source, source, args)) for source in sources]
+    for source, future in futures:
         try:
-            if source == "f24":
-                found = fetch_f24(args)
-            elif source == "openrouter":
-                found = fetch_openrouter_routes(args.source_url or DEFAULT_OPENROUTER_URL)
-            elif source == "kilo":
-                found = fetch_kilo_routes(args.source_url or DEFAULT_KILO_URL)
-            elif source == "blockrun":
-                found = fetch_blockrun_routes(args.source_url or DEFAULT_BLOCKRUN_URL)
-            else:
-                found = fetch_opencode_routes(args.source_url or DEFAULT_OPENCODE_URL)
+            found = future.result()
         except Exception as exc:
-            message = f"{source}: {exc}"
+            error = str(exc).removeprefix(f"{source}: ")
+            message = f"{source}: {error}"
             errors.append(message)
-            status[source] = {
-                "ok": False, "error": str(exc), "fetched_unix": None,
-                "validated_unix": None, "stale": False,
-            }
+            status[source] = source_status(source, error)
             eprint(f"Warning: free-route source unavailable ({message})")
             continue
         if args.verbose:
             eprint(f"  {source}: {len(found)} free route(s)")
         counts[source] = len(found)
-        now = int(time.time())
-        status[source] = {
-            "ok": True, "error": None, "fetched_unix": now, "validated_unix": now, "stale": False,
-        }
+        status[source] = source_status(source)
         routes.extend(found)
 
     # One physical route is provider + model + endpoint; two feeds listing the
@@ -4707,6 +4952,36 @@ def collect_routes(
     for route in routes:
         unique[(route.provider.lower(), route.route_model, (route.api_base or "").lower())] = route
     return list(unique.values()), counts, errors, status
+
+
+def fetch_models_dev(url: str) -> list[dict[str, Any]]:
+    return flatten_models_dev(http_get_json(url, source="models.dev"))
+
+
+def provider_keys() -> list[dict[str, Any]]:
+    """Provider key names set here and what happens to each. Never any value."""
+    if free_model_providers is None:
+        return []
+    try:
+        found = free_model_providers.detect()
+    except (OSError, ValueError, KeyError):
+        return []
+    # The catalogue is published by CI: unrelated key names stay out of it.
+    return [item for item in found if item["status"] in ("queried", "needs-attestation")]
+
+
+def previous_free_routes(path: Path) -> set[tuple[str, str]]:
+    """(provider, route_model) of every route the previous catalogue listed as free."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {
+            (route["provider"], route["route_model"])
+            for section in ("models", "unproven")
+            for record in data.get(section) or []
+            for route in record.get("free_routes") or []
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return set()
 
 
 def require_aa_api_key(parser: argparse.ArgumentParser, args: argparse.Namespace) -> str:
@@ -4737,7 +5012,15 @@ def main() -> int:
     if args.self_test:
         return run_self_test()
 
-    args.aa_api_key = require_aa_api_key(parser, args)
+    if args.offline and (args.no_cache or free_model_cache is None):
+        parser.error("--offline needs the cache: free_model_cache.py, and no --no-cache")
+    if free_model_cache is None or free_model_providers is None:
+        eprint(
+            "Note: free_model_cache.py or free_model_providers.py is missing; without them there is "
+            "no caching or no extra providers."
+        )
+    # An offline run sends nothing, so it needs no key.
+    args.aa_api_key = (args.aa_api_key or "") if args.offline else require_aa_api_key(parser, args)
 
     if args.source_url and args.source == "all":
         parser.error("--source-url requires a single --source (not all)")
@@ -4747,11 +5030,30 @@ def main() -> int:
         args.min_intelligence = 0.0
         args.min_specialized = 0.0
 
+    global CACHE
+    FETCHED.clear()
+    PRICED.clear()
+    if free_model_cache is not None and not args.no_cache:
+        CACHE = free_model_cache.Cache(args.cache_dir, offline=args.offline, refresh=args.refresh)
+    try:
+        return run(args)
+    finally:
+        CACHE = None
+
+
+def run(args: argparse.Namespace) -> int:
     start = time.time()
+    if args.offline:
+        eprint("OFFLINE: using cached responses; prices are not verified.")
 
     if args.verbose:
         eprint(f"Fetching free routes from {args.source} ...")
-    routes, routes_by_source, source_errors, sources = collect_routes(args)
+    with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+        aa_future = pool.submit(fetch_aa_models, args.aa_api_key, args.aa_url, verbose=args.verbose)
+        md_future = None if args.skip_models_dev else pool.submit(fetch_models_dev, args.models_dev_url)
+        stealth_future = None if args.skip_stealthmark else pool.submit(fetch_stealthmark, args.stealthmark_url)
+        llmstats_future = None if args.skip_llmstats else pool.submit(fetch_llmstats, args.llmstats_url)
+        routes, routes_by_source, source_errors, sources = collect_routes(args, pool)
     if args.provider:
         routes = filter_routes(routes, args.provider)
 
@@ -4759,11 +5061,13 @@ def main() -> int:
     # point at vendor endpoints with the operator's own key and assert a free
     # tier; mirror routes come from a stale third-party copy. Both are excluded
     # unless the operator opts in, and both stay labelled when included.
-    unverified = [r for r in routes if r.verification != "zero-priced"]
+    # quota-free routes exist only for providers the operator has attested.
+    trusted = ("zero-priced", "quota-free")
+    unverified = [r for r in routes if r.verification not in trusted]
     free_tier_skipped = sum(1 for r in unverified if r.verification == "free-tier")
     mirror_skipped = sum(1 for r in unverified if r.verification == "mirror-listed")
     if not args.include_free_tier and unverified:
-        routes = [r for r in routes if r.verification == "zero-priced"]
+        routes = [r for r in routes if r.verification in trusted]
         if free_tier_skipped:
             eprint(
                 f"Warning: skipped {free_tier_skipped} F24 free-tier route(s): they need your own provider "
@@ -4783,27 +5087,22 @@ def main() -> int:
             )
         raise RuntimeError("No free routes found for the current --source/--provider")
 
-    aa_models, index_version = fetch_aa_models(
-        args.aa_api_key,
-        args.aa_url,
-        verbose=args.verbose,
-    )
+    aa_models, index_version = aa_future.result()
+    sources["artificialanalysis"] = source_status("artificialanalysis")
     if not aa_models:
         raise RuntimeError("Artificial Analysis returned no language models")
 
     models_dev_rows: list[dict[str, Any]] = []
     models_dev_error: str | None = None
-    if not args.skip_models_dev:
+    if md_future is not None:
         try:
-            if args.verbose:
-                eprint("Fetching models.dev metadata ...")
-            md_doc = http_get_json(args.models_dev_url)
-            models_dev_rows = flatten_models_dev(md_doc)
+            models_dev_rows = md_future.result()
             if not models_dev_rows:
                 models_dev_error = "models.dev response was readable but no model entries were recognized"
         except Exception as exc:
             models_dev_error = str(exc)
             eprint(f"Warning: models.dev enrichment unavailable: {exc}")
+        sources["models.dev"] = source_status("models.dev", models_dev_error)
 
     groups, unmatched = group_routes_by_aa(routes, aa_models, min_confidence=args.match_threshold)
 
@@ -4811,10 +5110,9 @@ def main() -> int:
     # not list, and a feed failure must not break the AA-scored shortlist.
     stealth_entries: list[dict[str, Any]] = []
     stealth_error: str | None = None
-    if not args.skip_stealthmark:
-        if args.verbose:
-            eprint("Fetching StealthMark ratings ...")
-        stealth_entries, stealth_error = fetch_stealthmark(args.stealthmark_url)
+    if stealth_future is not None:
+        stealth_entries, stealth_error = stealth_future.result()
+        sources["stealthmark"] = source_status("stealthmark", stealth_error)
         if stealth_error:
             eprint(f"Warning: StealthMark enrichment unavailable: {stealth_error}")
 
@@ -4864,10 +5162,9 @@ def main() -> int:
     # never writes into the AA columns and never feeds the intelligence floor.
     published_entries: list[dict[str, Any]] = []
     published_error: str | None = None
-    if not args.skip_llmstats:
-        if args.verbose:
-            eprint("Fetching llm-stats leaderboard ...")
-        published_rows, published_error = fetch_llmstats(args.llmstats_url)
+    if llmstats_future is not None:
+        published_rows, published_error = llmstats_future.result()
+        sources["llm-stats"] = source_status("llm-stats", published_error)
         published_entries = [
             entry
             for entry in (llmstats_entry(row) for row in published_rows)
@@ -4989,6 +5286,17 @@ def main() -> int:
     summary.update(
         {
             "sources": sources,
+            "offline": bool(args.offline),
+            # The age of the free-ness evidence, which cached benchmarks do not affect.
+            "prices_validated_unix": min(
+                (
+                    info["validated_unix"]
+                    for name, info in sources.items()
+                    if name not in SOURCE_CACHE and info["ok"]
+                ),
+                default=None,
+            ),
+            "provider_keys": provider_keys(),
             "unproven_models": len(unproven),
             "generated_unix": int(time.time()),
             "runtime_seconds": round(time.time() - start, 3),
@@ -5031,6 +5339,11 @@ def main() -> int:
                 "OpenCode Zen": "https://opencode.ai/",
                 "Kilo Gateway": "https://kilo.ai/docs/gateway/models-and-providers",
                 "BlockRun": "https://blockrun.ai/free",
+                **{
+                    name: entry["base_url"]
+                    for name, entry in PROVIDER_SOURCES.items()
+                    if name in routes_by_source
+                },
                 "models.dev": "https://models.dev/",
                 "StealthMark": "https://stealthmodels.com/",
                 "llm-stats": "https://llm-stats.com/methodology/llm-stats-score",
@@ -5076,10 +5389,25 @@ def main() -> int:
     summary["warnings"] = catalogue_warnings(
         Path(args.previous) if args.previous else selected_json, index_version, len(selected)
     )
+    for name, info in sources.items():
+        if info["stale"] and not args.offline:
+            age = (time.time() - info["validated_unix"]) / 3600
+            summary["warnings"].append(
+                f"{name} served from a cached copy validated {age:.0f}h ago: {info['error']}"
+            )
+    # Routes that were free last time and now carry a price, for the change report.
+    was_free = previous_free_routes(Path(args.previous) if args.previous else selected_json)
+    priced_routes = [
+        {"provider": provider, "route_model": route_model}
+        for provider, route_model in sorted(PRICED & was_free - {(r.provider, r.route_model) for r in routes})
+    ]
     for warning in summary["warnings"]:
         eprint(f"Warning: {warning}")
 
-    write_json(selected_json, {"summary": summary, "models": selected, "unproven": unproven})
+    write_json(
+        selected_json,
+        {"summary": summary, "models": selected, "unproven": unproven, "priced_routes": priced_routes},
+    )
     write_csv(selected_csv, selected)
     write_json(unmatched_json, {"summary": summary, "unmatched_routes": unmatched})
     write_json(diagnostics_json, {"summary": summary, "rejected_models": rejected})
@@ -5090,6 +5418,8 @@ def main() -> int:
     write_json(published_json, {"summary": summary, "models": published_below})
     write_published_csv(published_csv, published_below)
 
+    if args.offline:
+        print("\nOFFLINE: built from cached data. Prices are not verified; do not use these routes.")
     print_console(
         selected,
         len(unmatched),

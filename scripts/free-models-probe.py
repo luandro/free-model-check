@@ -326,6 +326,9 @@ def load_catalogue(path: Path, expect_sha256: str | None = None) -> tuple[dict[s
         raise CatalogueError(f"catalogue {path} is not valid JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise CatalogueError(f"catalogue {path} is not a JSON object")
+    summary = data.get("summary")
+    if isinstance(summary, dict) and summary.get("offline") is True:
+        raise CatalogueError(f"catalogue {path} was built offline; prices are not verified")
     return data, raw
 
 
