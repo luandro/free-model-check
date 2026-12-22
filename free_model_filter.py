@@ -153,6 +153,7 @@ from __future__ import annotations
 import argparse
 import csv
 import difflib
+import functools
 import getpass
 import json
 import math
@@ -257,8 +258,15 @@ class FreeRoute:
     verification: str = "zero-priced"
     # The provider says it may use prompts and outputs to improve its service.
     # Not a price question, but a real condition of the free route, so it travels
-    # with the route rather than being discovered later.
-    trains_on_prompts: bool = False
+    # with the route rather than being discovered later. None means unknown,
+    # which is not the same as "does not train".
+    trains_on_prompts: bool | None = None
+    trains_source: str | None = None
+    # "opencode" when the provider only permits that client.
+    client: str | None = None
+    # Name of the environment variable holding the key, never its value.
+    env_key: str | None = None
+    limits: dict[str, Any] | None = None
 
 
 @dataclass
@@ -322,11 +330,12 @@ def clean_text(value: Any) -> str:
     return str(value).strip()
 
 
+@functools.lru_cache(maxsize=None)
 def normalize_text(value: str) -> str:
     """Aggressive comparison normalization, not a canonical public ID."""
     s = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
     s = s.lower().strip()
-    s = re.sub(r"\([^)]*\b(?:high|medium|low|thinking|reasoning)\b[^)]*\)", "", s)
+    s = re.sub(r"\([^)]*\b(?:max|xhigh|high|medium|low|minimal|thinking|reasoning)\b[^)]*\)", "", s)
     s = re.sub(r":free\b", "", s)
     s = re.sub(r"(?:^|[-_:/])free(?:$|[-_:/])", "-", s)
     s = re.sub(r"\blatest\b", "", s)
@@ -334,6 +343,7 @@ def normalize_text(value: str) -> str:
     return s
 
 
+@functools.lru_cache(maxsize=None)
 def strip_route_decorations(value: str) -> str:
     s = value.strip()
     s = re.sub(r":free\b", "", s, flags=re.I)
@@ -342,6 +352,11 @@ def strip_route_decorations(value: str) -> str:
 
 
 def alias_variants(*values: str) -> list[str]:
+    return list(_alias_variants(tuple(clean_text(v) for v in values)))
+
+
+@functools.lru_cache(maxsize=None)
+def _alias_variants(values: tuple[str, ...]) -> tuple[str, ...]:
     out: list[str] = []
     seen: set[str] = set()
 
@@ -374,7 +389,7 @@ def alias_variants(*values: str) -> list[str]:
         if len(colon_parts) > 1 and colon_parts[-1].lower() != "free":
             add(colon_parts[-1])
 
-    return out
+    return tuple(out)
 
 
 def infer_provider(params: dict[str, Any], route_model: str) -> str:
@@ -539,6 +554,33 @@ def prices_all_zero(mapping: Any, required: tuple[tuple[str, ...], ...] = ()) ->
     return _all_amounts_zero(mapping)
 
 
+EFFORT_RANK = {"minimal": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5}
+
+
+def reasoning_efforts(meta: Any) -> set[str]:
+    """Effort levels that route or models.dev metadata explicitly lists."""
+    if not isinstance(meta, dict):
+        return set()
+    values: list[Any] = list(meta.get("reasoning_efforts") or [])
+    for option in meta.get("reasoning_options") or []:
+        if isinstance(option, dict) and option.get("type") == "effort":
+            values.extend(option.get("values") or [])
+    return {str(v).lower() for v in values} & EFFORT_RANK.keys()
+
+
+def route_variant(efforts: set[str], scored_effort: str | None = None) -> str | None:
+    """The effort to request: the scored one if listed, else "max" if listed."""
+    if scored_effort in efforts:
+        return scored_effort
+    return "max" if "max" in efforts else None
+
+
+def route_context(*values: Any) -> int | None:
+    """The smallest published context window; None when nobody publishes one."""
+    known = [v for v in values if isinstance(v, int) and not isinstance(v, bool)]
+    return min(known) if known else None
+
+
 def route_free_fields(route: FreeRoute) -> dict[str, Any]:
     """Provenance fields describing how strong the "free" claim is."""
     return {
@@ -549,7 +591,13 @@ def route_free_fields(route: FreeRoute) -> dict[str, Any]:
         # key whose usage may bill at list price.
         "requires_provider_key": route.verification == "free-tier",
         "stale_mirror": route.verification == "mirror-listed",
-        "trains_on_prompts": bool(getattr(route, "trains_on_prompts", False)),
+        "trains_on_prompts": route.trains_on_prompts,
+        "trains_source": route.trains_source,
+        "context": models_dev_metadata(route.metadata)["context"],
+        "variant": route_variant(reasoning_efforts(route.metadata)),
+        "client": route.client,
+        "env_key": route.env_key,
+        "limits": route.limits,
     }
 
 
@@ -574,6 +622,9 @@ def _openrouter_metadata(entry: dict[str, Any], rid: str, name: str) -> dict[str
         "tool_call": "tools" in params,
         "reasoning": "reasoning" in params,
         "release_date": release_date,
+        "reasoning_efforts": (entry.get("reasoning") or {}).get("supported_efforts")
+        if isinstance(entry.get("reasoning"), dict)
+        else None,
         "modalities": {
             "input": input_modalities if isinstance(input_modalities, list) else None,
             "output": output_modalities if isinstance(output_modalities, list) else None,
@@ -640,6 +691,7 @@ def fetch_openrouter_routes(base_url: str) -> list[FreeRoute]:
                 raw_index=len(routes),
                 source="openrouter",
                 metadata=_openrouter_metadata(entry, rid, name or rid),
+                env_key="OPENROUTER_API_KEY",
             )
         )
     return routes
@@ -689,7 +741,8 @@ def fetch_kilo_routes(base_url: str) -> list[FreeRoute]:
                 raw_index=len(routes),
                 source="kilo",
                 metadata=_openrouter_metadata(entry, rid, name or rid),
-                trains_on_prompts=bool(entry.get("mayTrainOnYourPrompts")),
+                trains_on_prompts=bool(entry["mayTrainOnYourPrompts"]) if "mayTrainOnYourPrompts" in entry else None,
+                trains_source=base_url if "mayTrainOnYourPrompts" in entry else None,
             )
         )
     return routes
@@ -747,6 +800,7 @@ def _blockrun_route(entry: dict[str, Any]) -> FreeRoute | None:
         # blockrun.ai/free: "Free models are served on free tiers whose terms
         # may let the host use prompts to improve its service".
         trains_on_prompts=True,
+        trains_source="https://blockrun.ai/free",
     )
 
 
@@ -780,6 +834,23 @@ def fetch_blockrun_routes(base_url: str) -> list[FreeRoute]:
     return routes
 
 
+# OpenCode publishes its data terms in prose only, so they are transcribed here
+# from the "Privacy" section (read 2026-12-22). A model not listed is unknown.
+OPENCODE_ZEN_TERMS_URL = "https://opencode.ai/docs/zen/"
+OPENCODE_TRAINS = {
+    "big-pickle": True,
+    "tidepool-alpha-free": True,
+    "iceman-free": True,
+    "flint-v1.1-free": True,
+    "nemotron-3.5-lightning-free": True,
+    "nemotron-3.5-super-vl-free": True,
+    "deepseek-v4.1-flash-free": False,
+    "hy4-flash-free": False,
+    "muse-ember-1.1-free": False,
+    "subq-savant-1.4-free": False,
+}
+
+
 def _opencode_metadata(entry: dict[str, Any], model_id: str) -> dict[str, Any]:
     """Normalize an OpenCode catalogue entry to the models.dev metadata shape."""
     capabilities = entry.get("capabilities") if isinstance(entry.get("capabilities"), dict) else {}
@@ -796,6 +867,8 @@ def _opencode_metadata(entry: dict[str, Any], model_id: str) -> dict[str, Any]:
         else entry.get("reasoning"),
         "modalities": entry.get("modalities") if isinstance(entry.get("modalities"), dict) else None,
         "release_date": clean_text(entry.get("release_date")) or None,
+        "reasoning_efforts": reasoning.get("effort") if isinstance(reasoning.get("effort"), list) else None,
+        "reasoning_options": entry.get("reasoning_options"),
     }
 
 
@@ -857,6 +930,9 @@ def fetch_opencode_routes(base_url: str, provider_id: str = "opencode") -> list[
                 source="opencode",
                 metadata=_opencode_metadata(entry, model_id),
                 verification="mirror-listed" if mirrored else "zero-priced",
+                trains_on_prompts=OPENCODE_TRAINS.get(model_id),
+                trains_source=OPENCODE_ZEN_TERMS_URL if model_id in OPENCODE_TRAINS else None,
+                client="opencode",
             )
         )
     return routes
@@ -922,6 +998,55 @@ def aa_aliases(item: dict[str, Any]) -> list[str]:
     return alias_variants(*vals)
 
 
+TIER_WORDS = frozenset(
+    "flash plus pro max mini nano lite ultra super turbo small medium large air coder".split()
+)
+
+# Digit runs that are not version numbers: dates, parameter/context sizes,
+# quantisation labels and build numbers.
+_NOT_VERSION_RE = re.compile(
+    r"\([^)]*\)"
+    r"|\d{4}-\d\d-\d\d"
+    r"|(?<!\d)(?:0\d|1[0-2])-20\d\d"
+    r"|(?<![\d.])0\d-[0-3]\d(?!\d)"
+    r"|(?<![a-z0-9.])(?:\d+x)?[ae]?\d+(?:\.\d+)?[bkmt](?![a-z0-9])"
+    r"|(?:fp|int|bf)\d+"
+    r"|\d{4,}"
+    r"|(?<![\d.])0\d+"
+)
+
+
+def version_numbers(value: str) -> tuple[int, ...]:
+    """Ordered version numbers: "subq-savant-1-5" -> (1, 5), "Kimi K4.0" -> (4,)."""
+    stripped = _NOT_VERSION_RE.sub(" ", (value or "").lower())
+    numbers = [int(n) for n in re.findall(r"\d+", stripped)]
+    while numbers and numbers[-1] == 0:
+        numbers.pop()
+    return tuple(numbers)
+
+
+def tier_words(value: str) -> frozenset[str]:
+    bare = re.sub(r"\([^)]*\)", " ", (value or "").lower())
+    return TIER_WORDS.intersection(re.split(r"[^a-z]+", bare))
+
+
+@functools.lru_cache(maxsize=None)
+def _alias_features(aliases: tuple[str, ...]) -> tuple[set[str], set[tuple], set[frozenset], tuple]:
+    """Everything compare_alias_sets needs from one alias list, computed once.
+
+    An alias that names no version (or tier word) is ignored when a sibling alias
+    does: a short display name must not switch the guard off.
+    """
+    versions = {version_numbers(a) for a in aliases}
+    tiers = {tier_words(a) for a in aliases}
+    return (
+        extract_parameter_sizes(aliases),
+        {v for v in versions if v} or {()},
+        {t for t in tiers if t} or {frozenset()},
+        tuple((a, n) for a, n in ((a, normalize_text(a)) for a in aliases) if len(n) >= 4),
+    )
+
+
 def extract_parameter_sizes(values: Iterable[str]) -> set[str]:
     sizes: set[str] = set()
     for value in values:
@@ -930,19 +1055,14 @@ def extract_parameter_sizes(values: Iterable[str]) -> set[str]:
     return sizes
 
 
-def version_tokens(value: str) -> set[str]:
-    """Dotted version numbers in an alias, e.g. "ling-3.2-flash" -> {"3.2"}."""
-    return set(re.findall(r"(?<![\d.])(\d+\.\d+)(?![\d.])", (value or "").lower()))
-
-
 def compare_alias_sets(source_aliases: list[str], target_aliases: list[str]) -> tuple[float, str, str | None, str | None]:
     best_score = 0.0
     best_method = "none"
     best_src: str | None = None
     best_tgt: str | None = None
 
-    source_sizes = extract_parameter_sizes(source_aliases)
-    target_sizes = extract_parameter_sizes(target_aliases)
+    source_sizes, source_versions, source_tiers, source_norms = _alias_features(tuple(source_aliases))
+    target_sizes, target_versions, target_tiers, target_norms = _alias_features(tuple(target_aliases))
     if source_sizes and target_sizes and source_sizes.isdisjoint(target_sizes):
         return 0.0, "parameter-size-mismatch", None, None
 
@@ -950,26 +1070,21 @@ def compare_alias_sets(source_aliases: list[str], target_aliases: list[str]) -> 
     # different model from "ling-3.1-flash" however similar the names read. When
     # both sides name a version and they disagree, no amount of string similarity
     # makes them the same model.
-    source_versions: set[str] = set()
-    for alias in source_aliases:
-        source_versions |= version_tokens(alias)
-    target_versions: set[str] = set()
-    for alias in target_aliases:
-        target_versions |= version_tokens(alias)
-    if source_versions and target_versions and source_versions.isdisjoint(target_versions):
-        return 0.0, "version-mismatch", None, None
+    # Only an exact name may override this. One side naming no version at all is
+    # tolerated solely for a first release ("north-mini-code-1.0").
+    versions_agree = bool(source_versions & target_versions) or any(
+        a == {()} and (1,) in b
+        for a, b in ((source_versions, target_versions), (target_versions, source_versions))
+    )
+    # The same goes for tier words: "coder-flash" is not "Coder Plus".
+    tiers_agree = bool(source_tiers & target_tiers)
 
-    for src in source_aliases:
-        ns = normalize_text(src)
-        if len(ns) < 4:
-            continue
-        for tgt in target_aliases:
-            nt = normalize_text(tgt)
-            if len(nt) < 4:
-                continue
-
+    for src, ns in source_norms:
+        for tgt, nt in target_norms:
             if ns == nt:
                 score, method = 1.0, "exact"
+            elif not (versions_agree and tiers_agree):
+                continue
             elif min(len(ns), len(nt)) >= 8 and (ns in nt or nt in ns):
                 # A containment match may only add a size, build or date suffix
                 # ("qwen3-32b" in "qwen3-32b-30b-a3b"). If the extra part spells a
@@ -983,12 +1098,18 @@ def compare_alias_sets(source_aliases: list[str], target_aliases: list[str]) -> 
                 score = 0.91 + 0.07 * ratio_len
                 method = "containment"
             else:
-                score = difflib.SequenceMatcher(a=ns, b=nt).ratio()
+                matcher = difflib.SequenceMatcher(a=ns, b=nt)
+                # quick_ratio is a cheap upper bound on ratio.
+                if matcher.quick_ratio() <= best_score:
+                    continue
+                score = matcher.ratio()
                 method = "fuzzy"
 
             if score > best_score:
                 best_score, best_method, best_src, best_tgt = score, method, src, tgt
 
+    if not versions_agree and best_method == "none":
+        return 0.0, "version-mismatch", None, None
     return best_score, best_method, best_src, best_tgt
 
 
@@ -1076,6 +1197,32 @@ def extract_eval(item: dict[str, Any], key: str) -> float | None:
     return None
 
 
+NON_REASONING_RE = re.compile(r"non[- _]?(?:reasoning|thinking)|no[- _]thinking", re.I)
+
+
+def is_non_reasoning(*texts: Any) -> bool:
+    return any(NON_REASONING_RE.search(clean_text(t)) for t in texts)
+
+
+def aa_is_non_reasoning(item: dict[str, Any]) -> bool:
+    return is_non_reasoning(item.get("name"), item.get("slug"))
+
+
+def effort_label(item: dict[str, Any]) -> str | None:
+    """Reasoning effort an AA row names, e.g. "(High)" or a "-low" slug."""
+    match = re.search(r"\([^)]*?\b(minimal|low|medium|high|xhigh|max)\b[^)]*\)", clean_text(item.get("name")), re.I)
+    if not match:
+        # No "-max" here: in a slug that is usually a tier name ("qwen3-max").
+        match = re.search(r"-(minimal|low|medium|high|xhigh)$", clean_text(item.get("slug")), re.I)
+    return match.group(1).lower() if match else None
+
+
+def _variant_index_key(item: dict[str, Any]) -> str:
+    """Family key that also keeps reasoning and non-reasoning scores apart."""
+    key = variant_base_key(item)
+    return f"{key}|non-reasoning" if key and aa_is_non_reasoning(item) else key
+
+
 def variant_base_key(item: dict[str, Any]) -> str:
     """Family key that ignores AA reasoning-effort labels and dated snapshots.
 
@@ -1103,17 +1250,19 @@ def build_variant_score_index(aa_models: list[dict[str, Any]]) -> dict[str, dict
     """
     index: dict[str, dict[str, Any]] = {}
     for item in aa_models:
-        key = variant_base_key(item)
+        key = _variant_index_key(item)
         if not key:
             continue
         entry = index.setdefault(
             key,
-            {"intelligence": None, "coding": None, "agentic": None, "intelligence_from": None},
+            {"intelligence": None, "coding": None, "agentic": None, "intelligence_from": None,
+             "intelligence_effort": None},
         )
         intel = extract_eval(item, "artificial_analysis_intelligence_index")
         if intel is not None and (entry["intelligence"] is None or intel > entry["intelligence"]):
             entry["intelligence"] = intel
             entry["intelligence_from"] = clean_text(item.get("slug")) or None
+            entry["intelligence_effort"] = effort_label(item)
         for field, eval_key in (
             ("coding", "artificial_analysis_coding_index"),
             ("agentic", "artificial_analysis_agentic_index"),
@@ -1776,25 +1925,20 @@ def build_published_records(
             not_chat += 1
             continue
 
-        best_meta: dict[str, Any] | None = None
-        best_ready: bool | None = None
-        best_reasons: list[str] = ["no capability metadata"]
+        gated = []
         for route in route_dicts:
             meta = _unbenchmarked_metadata(_free_route_from_dict(route), models_dev_rows, args)
-            if best_meta is None:
-                best_meta = meta
-                best_ready, best_reasons = agent_readiness(meta, args.min_context)
-            if best_meta.get("matched"):
-                break
-        if best_meta is None:
-            best_meta = models_dev_metadata(None)
-            best_ready, best_reasons = agent_readiness(best_meta, args.min_context)
+            route_ready, route_reasons = agent_readiness(meta, args.min_context)
+            gated.append((route_ready, route_reasons, meta, {**route, "context": meta.get("context")}))
 
-        # A known non-agent-ready model is not promoted; unknown metadata is kept
+        # A known non-agent-ready route is not promoted; unknown metadata is kept
         # and marked "?" so the section stays honest about what is unverified.
-        if best_ready is False:
+        gated = [g for g in gated if g[0] is not False]
+        if not gated:
             not_agent_ready += 1
             continue
+        best_ready, best_reasons, best_meta, _ = next((g for g in gated if g[0] is True), gated[0])
+        route_dicts = [g[3] for g in gated]
 
         modalities = best_meta.get("modalities") if isinstance(best_meta.get("modalities"), dict) else {}
         outputs = modalities.get("output")
@@ -2489,12 +2633,16 @@ def _aa_canonical_preference(item: dict[str, Any]) -> tuple:
     """Deterministic tie-break when several AA variants match a route equally.
 
     AA lists one entry per reasoning effort/snapshot, and ``normalize_text`` erases
-    those suffixes, so exact ties are common. Prefer the entry with its own score,
-    then the shortest (canonical) slug, instead of whichever came first in the feed.
+    those suffixes, so exact ties are common. The default effort is the unmarked
+    entry, else the highest one listed: a low-effort row must never stand in as a
+    model's own score. Then prefer the entry with its own score, then the shortest
+    (canonical) slug, instead of whichever came first in the feed.
     """
     slug = clean_text(item.get("slug")) or clean_text(item.get("name"))
     has_score = extract_eval(item, "artificial_analysis_intelligence_index") is not None
-    return (1 if has_score else 0, -len(slug))
+    effort = effort_label(item)
+    rank = -1 if aa_is_non_reasoning(item) else EFFORT_RANK[effort] if effort else 10
+    return (rank, 1 if has_score else 0, -len(slug))
 
 
 def group_routes_by_aa(
@@ -2505,10 +2653,21 @@ def group_routes_by_aa(
     groups: dict[str, dict[str, Any]] = {}
     unmatched: list[dict[str, Any]] = []
 
+    # A score never crosses the reasoning/non-reasoning line. A route that does
+    # not say "non-reasoning" may only use such a row when AA lists no other.
+    reasoning_families = {variant_base_key(r) for r in aa_models if not aa_is_non_reasoning(r)}
+    plain_candidates = [
+        r for r in aa_models
+        if not aa_is_non_reasoning(r) or variant_base_key(r) not in reasoning_families
+    ]
+    non_reasoning_candidates = [r for r in aa_models if aa_is_non_reasoning(r)]
+
     for route in routes:
         match = match_item(
             route.aliases,
-            aa_models,
+            non_reasoning_candidates
+            if is_non_reasoning(route.route_model, route.model_name)
+            else plain_candidates,
             aa_aliases,
             min_confidence=min_confidence,
             preference=_aa_canonical_preference,
@@ -2551,6 +2710,7 @@ def group_routes_by_aa(
                 "match_confidence": round(match.confidence, 4),
                 "match_method": match.method,
                 "source": route.source,
+                "metadata": route.metadata,
             }
         )
         groups[key]["route_match_confidences"].append(match.confidence)
@@ -2570,7 +2730,7 @@ def resolve_group_scores(
         own_coding = extract_eval(aa, "artificial_analysis_coding_index")
         own_agentic = extract_eval(aa, "artificial_analysis_agentic_index")
 
-        inherited = variant_scores.get(variant_base_key(aa)) or {}
+        inherited = variant_scores.get(_variant_index_key(aa)) or {}
         intelligence = own_intelligence if own_intelligence is not None else inherited.get("intelligence")
         coding = own_coding if own_coding is not None else inherited.get("coding")
         agentic = own_agentic if own_agentic is not None else inherited.get("agentic")
@@ -2591,6 +2751,9 @@ def resolve_group_scores(
                 "agentic": agentic,
                 "score_source": score_source,
                 "score_inherited_from": inherited_from,
+                "scored_effort": inherited.get("intelligence_effort")
+                if score_source == "inherited"
+                else effort_label(aa),
             }
         )
     return resolved
@@ -2675,7 +2838,40 @@ def build_result(
         md_meta["match_confidence"] = round(md_match.confidence, 4) if md_match.item else None
         md_meta["match_method"] = md_match.method
 
-        ready, readiness_reasons = agent_readiness(md_meta, args.min_context)
+        # Each route is gated on its own limits: a gateway may serve a smaller
+        # window than models.dev records. Without a models.dev match, the feed's
+        # own metadata is all there is.
+        gated: list[tuple[bool | None, list[str], dict[str, Any], dict[str, Any]]] = []
+        for raw_route in group["routes"]:
+            route = dict(raw_route)
+            raw_meta = route.pop("metadata", None)
+            feed_meta = models_dev_metadata(raw_meta)
+            meta = dict(md_meta if md_match.item else feed_meta)
+            meta["context"] = route_context(feed_meta["context"], md_meta["context"])
+            if meta["tool_call"] is None:
+                meta["tool_call"] = feed_meta["tool_call"]
+            route["context"] = meta["context"]
+            route["variant"] = (
+                None
+                if is_non_reasoning(route["route_model"], route["model_name"], aa.get("name"))
+                else route_variant(
+                    reasoning_efforts(raw_meta) | reasoning_efforts(md_match.item),
+                    entry["scored_effort"],
+                )
+            )
+            route_ready, route_reasons = agent_readiness(meta, args.min_context)
+            if not md_match.item and raw_meta:
+                meta["match_confidence"] = None
+                meta["match_method"] = "feed-metadata"
+            else:
+                meta = md_meta
+            gated.append((route_ready, route_reasons, route, meta))
+
+        # The model is as ready as its best route.
+        best = max(gated, key=lambda g: {True: 2, None: 1, False: 0}[g[0]])
+        ready, readiness_reasons, md_meta = best[0], best[1], best[3]
+        routes = [g[2] for g in gated if not args.require_agent_ready or ready is not True or g[0] is True]
+
         final_selected = selected_by_quality
         selection_reasons = list(quality_reasons)
         if args.require_agent_ready:
@@ -2703,6 +2899,7 @@ def build_result(
                 "agentic": agentic,
                 "score_source": score_source,
                 "score_inherited_from": score_inherited_from,
+                "aa_index_version": index_version if intelligence is not None else None,
                 "reasons_not_selected": selection_reasons,
             },
             "performance": {
@@ -2715,15 +2912,19 @@ def build_result(
                 "reasons": readiness_reasons,
                 "models_dev": md_meta,
             },
-            "free_routes": sorted(group["routes"], key=lambda r: (r["provider"].lower(), r["route_model"])),
-            "route_count": len(group["routes"]),
+            "free_routes": sorted(routes, key=lambda r: (r["provider"].lower(), r["route_model"])),
+            "route_count": len(routes),
             "best_route_match_confidence": round(max(group["route_match_confidences"]), 4),
             "sources": {
                 "free_routes": sorted(
-                    {route_source_label(r.get("source")) for r in group["routes"]}
+                    {route_source_label(r.get("source")) for r in routes}
                 ),
                 "benchmarks": "Artificial Analysis",
-                "capabilities": "models.dev" if models_dev_rows else "unavailable",
+                "capabilities": "models.dev"
+                if md_match.item
+                else "feed metadata"
+                if md_meta["matched"]
+                else "unavailable",
             },
         }
 
@@ -2837,6 +3038,8 @@ def write_csv(path: Path, selected: list[dict[str, Any]]) -> None:
         "requires_provider_key",
         "stale_mirror",
         "route_match_confidence",
+        "trains_on_prompts",
+        "variant",
     ]
     with path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fields)
@@ -2861,7 +3064,7 @@ def write_csv(path: Path, selected: list[dict[str, Any]]) -> None:
                         "score_source": quality.get("score_source"),
                         "score_inherited_from": quality.get("score_inherited_from"),
                         "agent_ready": agent.get("status"),
-                        "context": md.get("context"),
+                        "context": route.get("context") or md.get("context"),
                         "tool_call": md.get("tool_call"),
                         "reasoning": md.get("reasoning"),
                         "provider": route.get("provider"),
@@ -2873,6 +3076,8 @@ def write_csv(path: Path, selected: list[dict[str, Any]]) -> None:
                         "requires_provider_key": route.get("requires_provider_key"),
                         "stale_mirror": route.get("stale_mirror"),
                         "route_match_confidence": route.get("match_confidence"),
+                        "trains_on_prompts": tri_state(route.get("trains_on_prompts")),
+                        "variant": route.get("variant"),
                     }
                 )
 
@@ -2947,6 +3152,7 @@ def _unbenchmarked_metadata(
         )
         if match.item:
             meta = models_dev_metadata(match.item)
+            meta["context"] = route_context(meta["context"], models_dev_metadata(route.metadata)["context"])
             meta["match_confidence"] = round(match.confidence, 4)
             meta["match_method"] = match.method
             return meta
@@ -3053,6 +3259,7 @@ def build_unbenchmarked(
                 "source": route.source,
                 "source_label": route_source_label(route.source),
                 **route_free_fields(route),
+                "context": meta.get("context"),
             }
         )
 
@@ -3078,6 +3285,97 @@ def build_unbenchmarked(
     return records
 
 
+def build_unproven(
+    routes: list[FreeRoute],
+    matched_aa_by_route: dict[tuple[str, str], str | None],
+    models_dev_rows: list[dict[str, Any]],
+    args: argparse.Namespace,
+) -> list[dict[str, Any]]:
+    """Agent-ready free models without a score, in the register's record shape."""
+    records = []
+    for item in build_unbenchmarked(
+        routes, matched_aa_by_route, set(), models_dev_rows, args, include_unscored=True
+    ):
+        caps = item["capabilities"]
+        records.append(
+            {
+                "model": {
+                    "aa_id": None,
+                    "aa_slug": item["benchmark"]["aa_slug"],
+                    "name": item["model"]["name"],
+                    "creator": None,
+                    "release_date": caps.get("release_date"),
+                },
+                "quality": {
+                    "tier": "unproven",
+                    "selected": False,
+                    "capability_score": None,
+                    "intelligence": None,
+                    "coding": None,
+                    "agentic": None,
+                    "score_source": "missing",
+                    "score_inherited_from": None,
+                    "aa_index_version": None,
+                    "reasons_not_selected": ["no score"],
+                },
+                "performance": {"tokens_per_second": None, "time_to_first_token_seconds": None},
+                "agent_readiness": {
+                    "status": True,
+                    "min_context_required": args.min_context,
+                    "reasons": [],
+                    "models_dev": {
+                        "matched": True,
+                        "id": item["model"]["models_dev_id"],
+                        "name": item["model"]["name"],
+                        "context": caps.get("context"),
+                        "tool_call": caps.get("tool_call"),
+                        "reasoning": caps.get("reasoning"),
+                        "release_date": caps.get("release_date"),
+                    },
+                },
+                "free_routes": item["free_routes"],
+                "route_count": item["route_count"],
+                "best_route_match_confidence": None,
+                "sources": {"free_routes": item["sources"], "benchmarks": None},
+            }
+        )
+    return records
+
+
+def catalogue_warnings(
+    previous_path: Path, index_version: float | None, selected_count: int
+) -> list[str]:
+    """Changes against the previous catalogue that a reader should not miss."""
+    try:
+        summary = json.loads(previous_path.read_text(encoding="utf-8"))["summary"]
+        previous_version = summary.get("artificial_analysis_index_version")
+        previous_count = summary.get("selected_underlying_models")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+    warnings = []
+    if previous_version is not None and index_version is not None and previous_version != index_version:
+        warnings.append(
+            f"Artificial Analysis index version changed from {previous_version} to {index_version}; "
+            "scores are not comparable with the previous run"
+        )
+    if isinstance(previous_count, int) and previous_count > 0 and selected_count * 2 <= previous_count:
+        warnings.append(f"selected models dropped from {previous_count} to {selected_count}")
+    return warnings
+
+
+def tri_state(value: Any) -> str:
+    return "unknown" if value is None else "true" if value else "false"
+
+
+def print_data_use(records: list[dict[str, Any]]) -> None:
+    flags = [r.get("trains_on_prompts") for rec in records for r in rec.get("free_routes", [])]
+    if flags:
+        print(
+            f"Prompt training across listed routes: {sum(f is True for f in flags)} yes, "
+            f"{sum(f is False for f in flags)} no, {sum(f is None for f in flags)} unknown."
+        )
+
+
 def write_unbenchmarked_csv(path: Path, records: list[dict[str, Any]]) -> None:
     fields = [
         "rank",
@@ -3100,6 +3398,7 @@ def write_unbenchmarked_csv(path: Path, records: list[dict[str, Any]]) -> None:
         "stale_mirror",
         "models_dev_id",
         "description",
+        "trains_on_prompts",
     ]
     with path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fields)
@@ -3131,6 +3430,7 @@ def write_unbenchmarked_csv(path: Path, records: list[dict[str, Any]]) -> None:
                         "stale_mirror": route.get("stale_mirror"),
                         "models_dev_id": model.get("models_dev_id"),
                         "description": model.get("description"),
+                        "trains_on_prompts": tri_state(route.get("trains_on_prompts")),
                     }
                 )
 
@@ -3659,6 +3959,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument("--output-prefix", default="free_models", help="Output path prefix")
+    p.add_argument("--previous", help="Previous catalogue JSON to compare with (default: the output file)")
     p.add_argument("--verbose", action="store_true")
     p.add_argument("--self-test", action="store_true", help="Run built-in matching/filter tests without network access")
     return p
@@ -4356,7 +4657,9 @@ def run_self_test() -> int:
 SOURCE_CHOICES = ("all", "f24", "openrouter", "opencode", "kilo", "blockrun")
 
 
-def collect_routes(args: argparse.Namespace) -> tuple[list[FreeRoute], dict[str, int], list[str]]:
+def collect_routes(
+    args: argparse.Namespace,
+) -> tuple[list[FreeRoute], dict[str, int], list[str], dict[str, dict[str, Any]]]:
     """Gather free routes from every requested source.
 
     A single feed being down should not hide models available elsewhere, so
@@ -4366,6 +4669,7 @@ def collect_routes(args: argparse.Namespace) -> tuple[list[FreeRoute], dict[str,
     routes: list[FreeRoute] = []
     counts: dict[str, int] = {}
     errors: list[str] = []
+    status: dict[str, dict[str, Any]] = {}
 
     for source in sources:
         try:
@@ -4382,11 +4686,19 @@ def collect_routes(args: argparse.Namespace) -> tuple[list[FreeRoute], dict[str,
         except Exception as exc:
             message = f"{source}: {exc}"
             errors.append(message)
+            status[source] = {
+                "ok": False, "error": str(exc), "fetched_unix": None,
+                "validated_unix": None, "stale": False,
+            }
             eprint(f"Warning: free-route source unavailable ({message})")
             continue
         if args.verbose:
             eprint(f"  {source}: {len(found)} free route(s)")
         counts[source] = len(found)
+        now = int(time.time())
+        status[source] = {
+            "ok": True, "error": None, "fetched_unix": now, "validated_unix": now, "stale": False,
+        }
         routes.extend(found)
 
     # One physical route is provider + model + endpoint; two feeds listing the
@@ -4394,7 +4706,7 @@ def collect_routes(args: argparse.Namespace) -> tuple[list[FreeRoute], dict[str,
     unique: dict[tuple[str, str, str], FreeRoute] = {}
     for route in routes:
         unique[(route.provider.lower(), route.route_model, (route.api_base or "").lower())] = route
-    return list(unique.values()), counts, errors
+    return list(unique.values()), counts, errors, status
 
 
 def require_aa_api_key(parser: argparse.ArgumentParser, args: argparse.Namespace) -> str:
@@ -4439,7 +4751,7 @@ def main() -> int:
 
     if args.verbose:
         eprint(f"Fetching free routes from {args.source} ...")
-    routes, routes_by_source, source_errors = collect_routes(args)
+    routes, routes_by_source, source_errors, sources = collect_routes(args)
     if args.provider:
         routes = filter_routes(routes, args.provider)
 
@@ -4606,6 +4918,9 @@ def main() -> int:
         value = record["quality"].get(key)
         return float(value) if isinstance(value, (int, float)) else -1.0
 
+    for record in calibrated_records:
+        record["quality"]["aa_index_version"] = index_version
+
     if calibrated_records:
         selected.extend(calibrated_records)
         selected.sort(
@@ -4654,8 +4969,27 @@ def main() -> int:
         include_unscored=bool(args.include_unscored),
     )
 
+    scored_keys = set(stealth_scores_by_route)
+    scored_identities: set[str] = set()
+    for record in (*selected, *rejected):
+        if record["quality"]["score_source"] == "missing":
+            continue
+        for route in record["free_routes"]:
+            scored_keys.add(_route_key(route))
+    for route in routes:
+        if (route.provider.lower(), route.route_model) in scored_keys:
+            scored_identities.add(_route_identity(route))
+    unproven = build_unproven(
+        [r for r in routes if _route_identity(r) not in scored_identities],
+        matched_aa_by_route,
+        models_dev_rows,
+        args,
+    )
+
     summary.update(
         {
+            "sources": sources,
+            "unproven_models": len(unproven),
             "generated_unix": int(time.time()),
             "runtime_seconds": round(time.time() - start, 3),
             "sources_requested": args.source,
@@ -4665,6 +4999,7 @@ def main() -> int:
             "free_routes_unmatched_to_aa": len(unmatched),
             "routes_by_verification": {
                 "zero-priced": sum(1 for r in routes if r.verification == "zero-priced"),
+                "quota-free": sum(1 for r in routes if r.verification == "quota-free"),
                 "free-tier": sum(1 for r in routes if r.verification == "free-tier"),
                 "mirror-listed": sum(1 for r in routes if r.verification == "mirror-listed"),
             },
@@ -4737,7 +5072,14 @@ def main() -> int:
     published_json = Path(str(prefix) + "_published.json")
     published_csv = Path(str(prefix) + "_published.csv")
 
-    write_json(selected_json, {"summary": summary, "models": selected})
+    # Read the previous run before it is overwritten.
+    summary["warnings"] = catalogue_warnings(
+        Path(args.previous) if args.previous else selected_json, index_version, len(selected)
+    )
+    for warning in summary["warnings"]:
+        eprint(f"Warning: {warning}")
+
+    write_json(selected_json, {"summary": summary, "models": selected, "unproven": unproven})
     write_csv(selected_csv, selected)
     write_json(unmatched_json, {"summary": summary, "unmatched_routes": unmatched})
     write_json(diagnostics_json, {"summary": summary, "rejected_models": rejected})
@@ -4755,6 +5097,9 @@ def main() -> int:
         mirror_skipped,
         min_intelligence=args.min_intelligence,
     )
+    print_data_use([*selected, *unproven])
+    if unproven:
+        print(f"{len(unproven)} agent-ready free model(s) without a score are listed under \"unproven\" in the JSON.")
     print_stealthmark(stealth_records, min_intelligence=args.min_intelligence)
     if stealth_entries and not stealth_records:
         print(
