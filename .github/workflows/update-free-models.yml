@@ -2,7 +2,8 @@ name: Update free model ranking
 
 on:
   schedule:
-    - cron: "0 */6 * * *"
+    # Off the hour: GitHub delays or drops jobs queued at :00.
+    - cron: "17 */6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -20,7 +21,7 @@ jobs:
     timeout-minutes: 20
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,52 +34,69 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --upgrade pip pyyaml
 
+      - name: Run self-test
+        run: python free_model_filter.py --self-test
+
+      # A failed build never deploys: the live page is newer than anything in the
+      # repo, so it stays up and the site itself flags it once it is stale.
       - name: Build free model report
         id: build
         env:
           AA_API_KEY: ${{ secrets.AA_API_KEY }}
         run: |
           set +e
-          python free_model_filter.py --include-unscored 2>&1 | tee /tmp/build.log
+          # The live edition is the previous run: comparing with it is what lets the
+          # report warn about a new index version or a sudden drop in models.
+          curl -fsSL --max-time 30 -o /tmp/previous.json \
+            https://luandro.github.io/free-model-check/data/free_models.json || true
+          python free_model_filter.py --include-unscored --previous /tmp/previous.json 2>&1 | tee /tmp/build.log
           status=${PIPESTATUS[0]}
           set -e
           if [ "$status" -eq 0 ]; then
-            echo "source=fresh" >> "$GITHUB_OUTPUT"
+            echo "ok=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if grep -qE "HTTP 429|Rate limit exceeded" /tmp/build.log; then
-            echo "::warning::Artificial Analysis rate limit reached; deploying the last known good report."
-            echo "source=snapshot" >> "$GITHUB_OUTPUT"
+            echo "::warning::Rate limit reached; not deploying, the live page is kept."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          echo "::error::Report build failed (exit $status); not deploying, the live page is kept."
           exit "$status"
 
       - name: Prepare Pages site
+        if: steps.build.outputs.ok == 'true'
         run: |
           mkdir -p _site/data
-          if [ "${{ steps.build.outputs.source }}" = "fresh" ]; then
-            cp free_models.json _site/data/free_models.json
-            cp free_models_stealthmark.json _site/data/free_models_stealthmark.json
-            cp free_models_published.json _site/data/free_models_published.json
-            cp free_models_unbenchmarked.json _site/data/free_models_unbenchmarked.json
-          else
-            cp site/data/free_models.json _site/data/free_models.json
-            cp site/data/free_models_stealthmark.json _site/data/free_models_stealthmark.json
-            cp site/data/free_models_published.json _site/data/free_models_published.json
-            cp site/data/free_models_unbenchmarked.json _site/data/free_models_unbenchmarked.json
-          fi
+          cp free_models.json _site/data/free_models.json
+          cp free_models_stealthmark.json _site/data/free_models_stealthmark.json
+          cp free_models_published.json _site/data/free_models_published.json
+          cp free_models_unbenchmarked.json _site/data/free_models_unbenchmarked.json
           cp site/index.html site/styles.css site/app.js _site/
           cp site/favicon.svg site/favicon.ico site/apple-touch-icon.png site/icon-512.png _site/
           cp site/manifest.webmanifest _site/
 
       - name: Configure Pages
+        if: steps.build.outputs.ok == 'true'
         uses: actions/configure-pages@v5
 
       - name: Upload Pages artifact
+        if: steps.build.outputs.ok == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: _site
 
       - name: Deploy to GitHub Pages
         id: deployment
+        if: steps.build.outputs.ok == 'true'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: Wait before retrying the deploy
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 60
+
+      - name: Retry Pages deploy
+        id: deployment_retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v4

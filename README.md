@@ -4,8 +4,10 @@ Find genuinely free, benchmark-strong LLM routes from live provider catalogues.
 
 `free_model_filter.py` combines free-route discovery, Artificial Analysis (AA)
 benchmarks, StealthMark proxy ratings, and `models.dev` capability metadata. It
-is strict about free-ness: a route is listed only when the provider publishes a
-zero price for every billable dimension.
+is strict about free-ness: by default a route is listed only when the provider
+publishes a zero price for every billable dimension, or when you hold a key for a
+free tier that you have said cannot bill you (see
+[How free-ness is decided](#how-free-ness-is-decided)).
 
 ## Quick start
 
@@ -35,59 +37,147 @@ uv run --script --env-file .env free_model_filter.py
 If `AA_API_KEY` is missing, an interactive run prompts for it. Non-interactive
 runs exit with a clear error.
 
+## Provider keys
+
+Keys are detected from environment variable names. To see what would be used:
+
+```bash
+python3 free_model_providers.py detect
+```
+
+It prints the variable name, provider, status (`queried`, `needs-attestation`,
+`incomplete`, `not-queried` or `unrecognised`) and reason. Values are never
+printed. The providers it knows are listed in `model_providers.json`. A key is
+sent only to its own provider's host, and an unrecognised key is never sent.
+AIHubMix and ZenMux publish their model lists openly, so they are read without a
+key.
+
+Some free tiers share a key with a billed account (Gemini, for example). Those
+routes stay out until you name the providers whose accounts are unbilled:
+
+```bash
+export FREE_MODELS_UNBILLED="gemini,groq"
+```
+
+## Cache
+
+Benchmark data is cached for 12 to 24 hours under `~/.cache/free-model-check`
+(`$XDG_CACHE_HOME` if set), and a copy up to 7 days old is served, marked stale,
+when its source fails. Price data is reused only after the server answers
+`304 Not Modified`. Request headers and keys are not stored.
+
+| Flag | Effect |
+|---|---|
+| `--refresh` | Ignore stored responses and fetch again. |
+| `--offline` | Build from the cache only. The result is marked unusable: probing, `pick` and `roster` refuse it. |
+| `--no-cache` | Fetch directly and store nothing. |
+| `--cache-dir` | Use another cache directory. |
+
 ## Automated free-model junior pipeline
 
 `./install.sh` sets up two systemd **user** timers and keeps a state file under
 `~/.software-factory/`:
 
-- `free-models-refresh.timer` rebuilds the catalogue every 4 hours by default.
-- `free-models-probe.timer` probes each zero-priced route every 30 minutes with a
-  one-token completion and rewrites
-  `~/.software-factory/free_models_junior.json`.
+- `free-models-refresh.timer` rebuilds the catalogue every 4 hours by default,
+  and retries 20 minutes after a failure.
+- `free-models-probe.timer` wakes every 30 minutes, probes the routes that are
+  due and rewrites `~/.software-factory/free_models_junior.json`.
 
 The refresh runs every 4 hours because the probe refuses to run against a
-catalogue older than 6 hours, so the refresh keeps two hours of head-room for
-jitter.
+catalogue older than 6 hours, which leaves two hours of head-room. A refresh that
+comes back empty, or that loses routes because a source failed, is rejected and
+the previous catalogue is kept (a partial one is accepted once the previous one
+is over 24 hours old).
 
-The probe is provider-aware: OpenRouter over HTTPS with `OPENROUTER_API_KEY`,
-Kilo anonymously over HTTPS, OpenCode through its CLI (`OPENCODE_BIN`). Only
-routes verified `zero-priced` are ever probed; free-tier and mirror-listed routes
-are never touched with credentials.
+Only `zero-priced` and `quota-free` routes are probed, over HTTPS with the
+route's own key (Kilo anonymously), or through the OpenCode CLI
+(`OPENCODE_BIN`). An OpenCode probe is a full `opencode run`, not a one-token
+request. A route is normally probed every 90 minutes, at most 16 times a day,
+with backoff on quota and transient errors and within published daily limits.
 
-Availability is tri-state: `true` (reachable), `false` (confirmed dead or auth
-failure), `null` (unknown: rate-limited, timeout, or skipped). Only `true` routes
-are selectable.
+| Probe state | Meaning | `available` |
+|---|---|---|
+| `ok` | Answered. | `true` |
+| `gone` | The model no longer exists. | `false` |
+| `quota` | Rate limit or allowance exhausted. | `null` |
+| `auth` | Key refused. | `null` |
+| `transient` | Timeout or server error. | `null` |
+| `unsupported` | Cannot do what the probe asks. | `null` |
+| `unprobed` | Not tried yet, or its key is missing. | `null` |
 
-The skill `free-models-junior` is symlinked into `~/.agents/skills/` and appended
-as a managed block to the canonical shared AGENTS.md unless
-`--no-harness-integration` is passed.
+Juniors are ranked by intelligence, then coding, then agentic. A missing coding
+or agentic score never excludes a model. Free, agent-ready models without a
+score are kept apart in an `unproven` lane with no rank. A probe shows that a
+route answers, not that the model codes well.
+
+### Picking a model
+
+The installer copies these to `~/.software-factory/`; they also run from
+`scripts/`.
+
+```bash
+python3 scripts/free-models-pick.py --for coding --private
+```
+
+`pick` prints one model id for a harness (`--harness`, default `opencode`).
+`--private` accepts only routes known not to train on prompts; unknown does not
+qualify. Other flags: `--exclude ID`, `--include-unproven`, `--min-context`,
+`--json`, `--list`. Exit 1 means nothing is eligible; exit 2 means the state is
+missing, stale (catalogue over 6 hours) or unusable. A route must also have been
+probed within 2 hours.
+
+```bash
+python3 scripts/free-models-roster.py            # dry run: prints a diff
+python3 scripts/free-models-roster.py --apply    # writes the roster
+```
+
+`roster` maintains only the entries it owns in `roles.junior.chain_free` of
+`~/.software-factory/roster.json`; hand-written entries are left alone. It adds
+no route that may train on prompts unless `--allow-training` is passed.
+
+### What changed between two catalogues
+
+```bash
+python3 free_model_changes.py old.json new.json [--json] [--no-history] [--notify]
+```
+
+The refresh runs this itself. History is appended to
+`~/.local/state/free-model-check/history.jsonl` (`$XDG_STATE_HOME` if set).
+
+### Installing
+
+```bash
+./install.sh                        # install and bootstrap
+./install.sh --harness-integration  # also add the block to the shared AGENTS.md
+./install.sh --update               # replace owned artifacts
+./install.sh --uninstall            # remove everything the installer created
+./install.sh --dry-run              # show planned actions
+systemctl --user list-timers 'free-models-*'
+```
+
+The installer does not copy keys to disk. Each run looks for them in its
+environment, then the desktop keyring (`secret-tool`, service
+`agent-harnesses`, username = variable name), then the checkout's `.env`, which
+is read in place. The timers do not inherit your shell, so a key that exists only
+there is not seen by them: put it in the keyring or in `.env`.
+`FREE_MODELS_UNBILLED` is taken from the install environment or `.env`; rerun
+`./install.sh --update` after changing it. A `free-models.env` left by an older
+install is moved to `~/.local/state/free-model-check/archive`.
+
+Harness integration is opt-in. With `--harness-integration` the
+`free-models-junior` skill is symlinked into `~/.agents/skills/` and a managed
+block is appended to the shared AGENTS.md, after a backup. A later run without the
+flag leaves the block; `--uninstall` removes it.
 
 Every artifact the installer creates is recorded in
 `~/.software-factory/installed-manifest`, so `--uninstall` removes only what the
-installer created, verifying content hashes first.
-
-Credentials are read from `.env` and copied to
-`~/.software-factory/free-models.env` with mode 0600, because systemd user timers
-do not inherit an interactive shell. Rotate a key by editing `.env` and running
-`./install.sh --update`.
-
-The catalogue filter never writes into the checkout: output is staged inside
-`~/.software-factory/` and moved into place atomically, so a failed refresh keeps
-the previous catalogue.
-
-```bash
-./install.sh                      # install and bootstrap
-./install.sh --update             # re-read keys, replace owned artifacts
-./install.sh --uninstall          # remove everything the installer created
-./install.sh --dry-run            # show planned actions
-systemctl --user list-timers 'free-models-*'
-```
+installer created, verifying content hashes first. The catalogue is staged inside
+`~/.software-factory/` and moved into place atomically.
 
 | Path | Purpose |
 |---|---|
 | `~/.software-factory/free_models.json` | Catalogue produced by the filter |
-| `~/.software-factory/free_models_junior.json` | Probe state read by the skill |
-| `~/.software-factory/free-models.env` | Credentials for systemd (0600) |
+| `~/.software-factory/free_models_junior.json` | Probe state read by `pick`, `roster` and the skill |
 | `~/.software-factory/installed-manifest` | Ownership record for uninstall |
 | `~/.config/systemd/user/free-models-*` | Timers and services |
 
@@ -112,6 +202,9 @@ python3 free_model_filter.py --source opencode
 python3 free_model_filter.py --source kilo
 python3 free_model_filter.py --source blockrun
 
+# A keyed provider from model_providers.json works the same way
+python3 free_model_filter.py --source groq
+
 # Filter by provider/host substring
 python3 free_model_filter.py --provider deepseek
 
@@ -130,20 +223,23 @@ python3 free_model_filter.py --all
 
 ## GitHub Pages
 
-A scheduled GitHub Action rebuilds the report every six hours and deploys the
-ranking to:
+A GitHub Action, scheduled every six hours, rebuilds the report and deploys it to:
 
 https://luandro.github.io/free-model-check/
 
-The workflow requires the `AA_API_KEY` repository secret and GitHub Pages set to
-**GitHub Actions** as the source. It runs `free_model_filter.py
---include-unscored` so the page can show both AA-scored and unscored free models
-in separate sections.
+GitHub can delay or drop scheduled runs, so check the edition date. The page
+shows a banner when the edition is over 24 hours old or the build recorded
+warnings.
 
-If Artificial Analysis rate-limits a run (HTTP 429), the workflow deploys the
-last known good report from `site/data/` instead of publishing an empty page.
-Those three files are the only generated artifacts tracked in git; the root-level
-`free_models*.json` and `free_models*.csv` reports stay ignored.
+The workflow requires the `AA_API_KEY` repository secret and GitHub Pages set to
+**GitHub Actions** as the source. It runs the self-test, then
+`free_model_filter.py --include-unscored` so the page can show both AA-scored and
+unscored free models in separate sections. If the build fails, nothing is deployed
+and the previous page stays up. An Artificial Analysis rate limit (HTTP 429) is a
+warning; any other failure fails the run. A failed Pages deploy is retried once.
+
+The reports under `site/data/` are a committed snapshot and are not deployed. The
+root-level `free_models*.json` and `free_models*.csv` reports stay ignored.
 
 The page itself is a printed register rather than a dashboard: slate paper, two
 rule weights, tabular figures, no cards and no colour used as decoration. It is
@@ -174,7 +270,7 @@ gitignored.
 
 | File | Contents |
 |---|---|
-| `free_models.json` / `.csv` | Selected AA-scored models and their free routes. |
+| `free_models.json` / `.csv` | Selected AA-scored models and their free routes. The JSON also holds the `unproven` list and `summary.sources` / `summary.warnings`. |
 | `free_models_stealthmark.json` / `.csv` | Free routes scored by StealthMark where AA has no entry. |
 | `free_models_published.json` / `.csv` | Free routes with an llm-stats published composite and no AA or StealthMark score. |
 | `free_models_unbenchmarked.json` / `.csv` | Free, agent-ready models with no score; populated with `--include-unscored`. |
@@ -188,11 +284,17 @@ gitignored.
 | `zero-priced` | included | The provider publishes `0` for every required and remaining billable field: tokens, requests, images, audio, cache, and context tiers. |
 | `free-tier` | `--include-free-tier` | F24 SALES scanner assertion using your own provider key; usage may bill at list price. |
 | `mirror-listed` | `--include-free-tier` | A stale third-party mirror claims zero cost that the provider does not confirm. |
+| `quota-free` | with a key and `FREE_MODELS_UNBILLED` | An official recurring free allowance. Included only when its key is set and you list the provider in `FREE_MODELS_UNBILLED`. |
 
 Pricing is parsed with `Decimal` so a tiny published price such as `1e-999`
 cannot underflow to `0.0`. Absent or empty pricing objects are rejected. OpenRouter
 routes must also declare text-only output modalities and must not mention prose
 prices.
+
+Each route also records `trains_on_prompts` as `true`, `false` or `null`
+(unknown), with `trains_source` linking the terms. Treat unknown as unsafe for
+private code. A route marked `client: opencode` may only be called through
+OpenCode.
 
 ## Intelligence floor
 
@@ -235,8 +337,8 @@ mean, and it uses the residual standard error with n−2 degrees of freedom.
 
 **Rank intervals.** A rank is reported as a median with an 80% interval, not a bare
 number. Each model's score posterior is simulated 4000 times and the field is
-re-ranked on every draw, so an estimated row shows where it actually lands:
-ERNIE reads `1 (1–5)`, because its band overlaps every measured model. Measured
+re-ranked on every draw, so an estimated row shows where it actually lands: a
+wide band can overlap several measured models. Measured
 rows are treated as exact, which is optimistic — AA does not publish the
 per-model variance that would let their own uncertainty in.
 
@@ -245,26 +347,30 @@ A route never appears in two lanes. The Coding and Agentic columns are filled fr
 llm-stats wherever AA publishes neither — which is everywhere on the free tier —
 and are marked `ls` and kept out of the ranking score.
 
-| Source | Scale | Measures | Covers ERNIE 5.5 Flash? |
-|---|---|---|---|
-| Artificial Analysis | intelligence index, 0–100 | independent composite | not yet |
-| StealthMark | General, 0–100 | visual and planning, anonymous runs | no |
-| llm-stats | composite, 0–100, relative | ranked benchmark evidence | yes, 52.3 |
+| Source | Scale | Measures |
+|---|---|---|
+| Artificial Analysis | intelligence index, 0–100 | independent composite |
+| StealthMark | General, 0–100 | visual and planning, anonymous runs |
+| llm-stats | composite, 0–100, relative | ranked benchmark evidence |
 
 ## Development
 
 ```bash
-python3 -m py_compile free_model_filter.py
 python3 free_model_filter.py --self-test
+python3 -m unittest discover -s tests
+git ls-files '*.py' | xargs python3 -m py_compile
+git ls-files '*.sh' | xargs shellcheck
 ruff check free_model_filter.py   # if ruff is installed
-bash -n install.sh && bash -n scripts/free-models-refresh.sh  # syntax check
-python3 -m py_compile scripts/free-models-probe.py
 ```
+
+CI runs the self-test, compile, unit tests, `bash -n` and shellcheck on every
+push and pull request.
 
 ## Security
 
-`.env`, API keys, private keys, and generated reports are gitignored. The AA key
-is sent only to the Artificial Analysis API. Never commit `.env` or a key.
+`.env`, API keys, private keys, and generated reports are gitignored. Each key is
+sent only to its own provider. The installer, cache and state files do not store
+key values. Never commit `.env` or a key.
 
 ## Data sources
 
@@ -277,6 +383,9 @@ is sent only to the Artificial Analysis API. Never commit `.env` or a key.
 - llm-stats: https://llm-stats.com/ (methodology: https://llm-stats.com/methodology/llm-stats-score)
 - Kilo Gateway: https://kilo.ai/docs/gateway/models-and-providers
 - BlockRun: https://blockrun.ai/free
+- AIHubMix: https://aihubmix.com/
+- ZenMux: https://zenmux.ai/
+- Gemini and Groq (with a key): see `source_url` in `model_providers.json`
 
 ## Contributing
 

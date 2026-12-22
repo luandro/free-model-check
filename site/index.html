@@ -35,6 +35,11 @@
 
 <main id="top">
 
+  <div class="container alerts">
+    <p class="banner" id="banner-stale" role="alert" hidden></p>
+    <p class="banner" id="banner-warnings" role="alert" hidden></p>
+  </div>
+
   <section class="hero">
     <div class="container hero-inner">
       <div class="hero-copy">
@@ -54,7 +59,7 @@
           </div>
           <div class="table-wrap sheet-wrap">
             <table class="reg reg-sheet" id="table-sheet">
-              <caption class="sr-only">The first three entries of the register</caption>
+              <caption class="sr-only">The first five entries of the register</caption>
               <thead>
                 <tr>
                   <th class="col-rank" scope="col">No.</th>
@@ -255,7 +260,7 @@
     <div class="container">
       <div class="head-block">
         <h2>Where the figures come from</h2>
-        <p class="lead">Eight feeds, read fresh each run.</p>
+        <p class="lead">Eleven feeds, read each run.</p>
       </div>
 
       <ul class="source-list">
@@ -267,6 +272,9 @@
         <li><span class="source-name">StealthMark</span><span class="source-role">Proxy</span><a class="source-link" href="https://stealthmodels.com/">stealthmodels.com</a></li>
         <li><span class="source-name">llm-stats</span><span class="source-role">Composite</span><a class="source-link" href="https://llm-stats.com/">llm-stats.com</a></li>
         <li><span class="source-name">Kilo Gateway</span><span class="source-role">Routes, prices</span><a class="source-link" href="https://kilo.ai/">kilo.ai</a></li>
+        <li><span class="source-name">BlockRun</span><span class="source-role">Routes, prices</span><a class="source-link" href="https://blockrun.ai/free">blockrun.ai</a></li>
+        <li><span class="source-name">AIHubMix</span><span class="source-role">Routes, prices</span><a class="source-link" href="https://aihubmix.com/">aihubmix.com</a></li>
+        <li><span class="source-name">ZenMux</span><span class="source-role">Routes, prices</span><a class="source-link" href="https://zenmux.ai/">zenmux.ai</a></li>
       </ul>
     </div>
   </section>
@@ -275,7 +283,7 @@
     <div class="container colophon-inner">
       <div class="colophon-lead">
         <p class="wordmark">Free Model Check</p>
-        <p class="colophon-line">A register rebuilt every six hours from the feeds above.</p>
+        <p class="colophon-line">A register rebuilt on a schedule from the feeds above. Runs can be late; the date shows the edition.</p>
       </div>
       <dl class="colophon-meta">
         <div><dt>Edition</dt><dd id="foot-edition">n/a</dd></div>
@@ -287,7 +295,7 @@
         <a href="data/free_models.json">Data</a>
         <a href="#method">Method</a>
       </div>
-      <p class="colophon-fine">Route data is published by the providers. Scores are published by Artificial Analysis and StealthMark. This page only reads them.</p>
+      <p class="colophon-fine">Route data is published by the providers. Scores are published by Artificial Analysis, StealthMark and llm-stats. This page only reads them.</p>
     </div>
   </footer>
 

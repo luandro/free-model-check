@@ -23,6 +23,8 @@
     unscored: 'data/free_models_unbenchmarked.json'
   };
 
+  var STALE_SECONDS = 24 * 3600;
+
   function esc(value) {
     if (value === null || value === undefined) return '';
     return String(value)
@@ -74,6 +76,13 @@
         ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ' UTC',
       iso: d.toISOString()
     };
+  }
+
+  // "no" needs a source: older data wrote false when nothing had been checked.
+  function training(route) {
+    if (route.trains_on_prompts === true) return 'yes';
+    if (route.trains_on_prompts === false && text(route.trains_source)) return 'no';
+    return 'unknown';
   }
 
   function providerLabel(route) {
@@ -232,9 +241,13 @@
       var note = [];
       if (route.verification) note.push(route.verification);
       if (route.source) note.push(route.source);
-      if (route.trains_on_prompts) note.push('may train on prompts');
+      note.push('trains on prompts: ' + training(route));
+      var source = text(route.trains_source);
+      var link = /^https?:\/\//i.test(source)
+        ? ' <a href="' + esc(source) + '" target="_blank" rel="noopener noreferrer">terms</a>'
+        : '';
       return '<li><span class="route-id">' + esc(route.route_model) + '</span>' +
-        '<span class="route-note">' + esc(note.join(', ')) + '</span></li>';
+        '<span class="route-note">' + esc(note.join(', ')) + link + '</span></li>';
     }).join('');
   }
 
@@ -414,8 +427,27 @@
     }).join('');
   }
 
+  function banner(id, message) {
+    var node = document.getElementById(id);
+    node.textContent = message;
+    node.hidden = !message;
+  }
+
+  function flagSummary(summary) {
+    var generated = num(summary.generated_unix);
+    var age = generated === null ? 0 : Date.now() / 1000 - generated;
+    banner('banner-stale', age > STALE_SECONDS
+      ? 'Stale edition: built ' + Math.floor(age / 3600) + ' hours ago. Check a route with its provider before relying on it.'
+      : '');
+    var warnings = [].concat(summary.warnings || []).map(function (w) {
+      return text(w && w.message !== undefined ? w.message : w);
+    }).filter(Boolean);
+    banner('banner-warnings', warnings.length ? 'Warning: ' + warnings.join(' · ') : '');
+  }
+
   function fillSummary(summary) {
     state.summary = summary || {};
+    flagSummary(state.summary);
     var generated = stamp(summary.generated_unix);
     var edition = 'Edition of ' + generated.full;
     var index = num(summary.artificial_analysis_index_version);
