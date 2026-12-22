@@ -1,0 +1,350 @@
+{
+ "data": [
+  {
+   "model_id": "muse-image-2",
+   "model_name": "Muse Image 2",
+   "developer_id": 34,
+   "desc": "Muse Image 2 is Meta’s latest image-generation model. It supports text-to-image ",
+   "pricing": {
+    "input": 0,
+    "output": 0
+   },
+   "pricing_source": "billing_config",
+   "pricing_lines": [
+    {
+     "billable": "image_generation",
+     "unit": "image",
+     "cost_usd": 0.011,
+     "source": "billing_config"
+    }
+   ],
+   "has_zdr_provider": false,
+   "types": "image_generation",
+   "features": "",
+   "input_modalities": "text,image",
+   "endpoints": "",
+   "max_output": 0,
+   "context_length": 0,
+   "release_date": "2026-12-17",
+   "last_updated": "2026-12-17",
+   "output_modalities": "image",
+   "vendor": "meta",
+   "open_weights": false,
+   "schema_checked": false,
+   "retire_stage": "active",
+   "pricing_status": "derived"
+  },
+  {
+   "model_id": "intellect-4-free",
+   "model_name": "Intellect 4 (free)",
+   "developer_id": 62,
+   "desc": "INTELLECT-4 is a 284B-parameter Mixture-of-Experts model (13B active) from Prime",
+   "pricing": {
+    "input": 0,
+    "output": 0
+   },
+   "pricing_source": "legacy_ratio",
+   "has_zdr_provider": false,
+   "types": "llm",
+   "features": "thinking,tools,function_calling",
+   "input_modalities": "text",
+   "endpoints": "chat_completions,responses,claude_api",
+   "max_output": 131072,
+   "context_length": 1048576,
+   "output_modalities": "text",
+   "reasoning": true,
+   "tool_call": true,
+   "reasoning_options": [
+    {
+     "type": "effort",
+     "values": [
+      "low",
+      "high",
+      "max"
+     ],
+     "default": "max"
+    }
+   ],
+   "vendor": "prime-intellect",
+   "variant_of": "intellect-4",
+   "variant_kind": "pricing-tier",
+   "open_weights": true,
+   "schema_checked": false,
+   "retire_stage": "active"
+  },
+  {
+   "model_id": "decision-model-preview",
+   "model_name": "Decision Model Preview",
+   "developer_id": 13,
+   "desc": "Alibaba Cloud has launched the decision model decision-model-preview. This struc",
+   "pricing": {
+    "input": 0,
+    "output": 0
+   },
+   "pricing_source": "legacy_ratio",
+   "has_zdr_provider": false,
+   "types": "decision",
+   "features": "",
+   "input_modalities": "text",
+   "endpoints": "",
+   "max_output": 0,
+   "context_length": 64000,
+   "release_date": "2026-09-24",
+   "last_updated": "2026-09-24",
+   "schema_checked": false,
+   "retire_stage": "active"
+  },
+  {
+   "model_id": "jina-ocr-v1",
+   "model_name": "Jina Ocr V1",
+   "developer_id": 22,
+   "desc": "jina-ocr-v1 is Jina AI's latest page-to-Markdown document parsing model, with 57",
+   "pricing": {
+    "input": 0,
+    "output": 0
+   },
+   "pricing_source": "legacy_ratio",
+   "has_zdr_provider": false,
+   "types": "ocr",
+   "features": "",
+   "input_modalities": "image",
+   "endpoints": "",
+   "max_output": 0,
+   "context_length": 32000,
+   "release_date": "2026-09-14",
+   "last_updated": "2026-09-14",
+   "output_modalities": "text",
+   "schema_checked": false,
+   "retire_stage": "active"
+  },
+  {
+   "model_id": "coding-glm-5.3-free",
+   "model_name": "Coding GLM 5.3 (free)",
+   "developer_id": 5,
+   "desc": "To ensure stable service performance, usage limits are in place: up to 5 requests per minute, 100 requests per day, and a daily token allowance of 1 million.",
+   "pricing": {
+    "input": 0,
+    "output": 0
+   },
+   "pricing_source": "legacy_ratio",
+   "has_zdr_provider": true,
+   "types": "llm",
+   "features": "thinking,tools,function_calling,structured_outputs",
+   "input_modalities": "text",
+   "endpoints": "chat_completions,responses,claude_api",
+   "max_output": 131072,
+   "context_length": 1048576,
+   "release_date": "2026-08-14",
+   "last_updated": "2026-08-14",
+   "output_modalities": "text",
+   "reasoning": true,
+   "tool_call": true,
+   "reasoning_options": [
+    {
+     "type": "toggle"
+    },
+    {
+     "type": "effort",
+     "values": [
+      "low",
+      "high",
+      "max"
+     ],
+     "default": "max"
+    }
+   ],
+   "interleaved": {
+    "anthropic.messages": true,
+    "openai.chat_completions": {
+     "field": "reasoning_content"
+    }
+   },
+   "vendor": "zhipu",
+   "variant_of": "coding-glm-5.3",
+   "variant_kind": "pricing-tier",
+   "open_weights": true,
+   "schema_checked": false,
+   "retire_stage": "active"
+  },
+  {
+   "model_id": "coding-minimax-m3-free",
+   "model_name": "Coding MiniMax M3 (free)",
+   "developer_id": 18,
+   "desc": " To maintain reliable service, each account is limited to 5 requests per minute, 500 requests per day, and 1 million tokens per day.",
+   "pricing": {
+    "input": 0,
+    "output": 0
+   },
+   "pricing_source": "legacy_ratio",
+   "has_zdr_provider": false,
+   "types": "llm",
+   "features": "thinking,tools,function_calling,structured_outputs,web",
+   "input_modalities": "text,image,video",
+   "endpoints": "chat_completions,responses,claude_api",
+   "max_output": 524288,
+   "context_length": 1000000,
+   "release_date": "2026-05-31",
+   "last_updated": "2026-05-31",
+   "output_modalities": "text",
+   "reasoning": true,
+   "tool_call": true,
+   "reasoning_options": [
+    {
+     "type": "toggle"
+    }
+   ],
+   "interleaved": {
+    "anthropic.messages": true,
+    "openai.chat_completions": {
+     "field": "reasoning_content"
+    },
+    "openai.responses": true
+   },
+   "vendor": "minimax",
+   "open_weights": true,
+   "schema_checked": false,
+   "retire_stage": "active"
+  },
+  {
+   "model_id": "auto",
+   "model_name": "Auto",
+   "developer_id": 12,
+   "desc": "AIHubMix Smart Router: Fill in the model name as auto, and the gateway will auto",
+   "pricing": {
+    "input": 2,
+    "output": 2
+   },
+   "pricing_source": "legacy_ratio",
+   "has_zdr_provider": false,
+   "types": "llm",
+   "features": "thinking,web,deepsearch,tools,function_calling,structured_outputs,long_context",
+   "input_modalities": "text,audio,image,video",
+   "endpoints": "",
+   "max_output": 0,
+   "context_length": 1000000,
+   "release_date": "2024-01-01",
+   "last_updated": "2024-01-01",
+   "output_modalities": "text",
+   "reasoning": true,
+   "tool_call": true,
+   "schema_checked": false,
+   "retire_stage": "active"
+  },
+  {
+   "model_id": "gemini-3.7-flash",
+   "model_name": "Gemini 3.7 Flash",
+   "developer_id": 8,
+   "desc": "(This model has been officially taken offline; requests to gemini-3.5-flash will",
+   "pricing": {
+    "cache_read": 0.075,
+    "input": 0.75,
+    "output": 3.75
+   },
+   "pricing_source": "billing_config",
+   "pricing_lines": [
+    {
+     "billable": "cache_storage_hours",
+     "unit": "million_tokens_hour",
+     "cost_usd": 1,
+     "source": "billing_config"
+    },
+    {
+     "billable": "cached_tokens",
+     "unit": "million_tokens",
+     "cost_usd": 0.075,
+     "source": "billing_config",
+     "tier": {
+      "name": "tier1",
+      "default": true,
+      "min_tokens": 0,
+      "max_tokens": -1
+     }
+    },
+    {
+     "billable": "completion_tokens",
+     "unit": "million_tokens",
+     "cost_usd": 3.75,
+     "source": "billing_config",
+     "tier": {
+      "name": "tier1",
+      "default": true,
+      "min_tokens": 0,
+      "max_tokens": -1
+     }
+    },
+    {
+     "billable": "input_audio_tokens",
+     "unit": "million_tokens",
+     "cost_usd": 0.75,
+     "source": "billing_config",
+     "tier": {
+      "name": "tier1",
+      "default": true,
+      "min_tokens": 0,
+      "max_tokens": -1
+     }
+    },
+    {
+     "billable": "input_video_tokens",
+     "unit": "million_tokens",
+     "cost_usd": 0.75,
+     "source": "billing_config",
+     "tier": {
+      "name": "tier1",
+      "default": true,
+      "min_tokens": 0,
+      "max_tokens": -1
+     }
+    },
+    {
+     "billable": "prompt_tokens",
+     "unit": "million_tokens",
+     "cost_usd": 0.75,
+     "source": "billing_config",
+     "tier": {
+      "name": "tier1",
+      "default": true,
+      "min_tokens": 0,
+      "max_tokens": -1
+     }
+    },
+    {
+     "billable": "web_search_requests",
+     "unit": "request",
+     "cost_usd": 0.014,
+     "source": "billing_config"
+    }
+   ],
+   "has_zdr_provider": false,
+   "types": "llm",
+   "features": "thinking,tools,function_calling,structured_outputs,web,long_context",
+   "input_modalities": "text,image,video,audio,pdf",
+   "endpoints": "chat_completions,gemini_api,claude_api",
+   "max_output": 65536,
+   "context_length": 1048576,
+   "release_date": "2026-08-13",
+   "last_updated": "2026-08-13",
+   "output_modalities": "text",
+   "reasoning": true,
+   "tool_call": true,
+   "reasoning_options": [
+    {
+     "type": "effort",
+     "values": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "default": "medium"
+    }
+   ],
+   "vendor": "google",
+   "variant_of": "gemini-3.8-flash",
+   "variant_kind": "deprecated-alias",
+   "open_weights": false,
+   "schema_checked": false,
+   "retire_stage": "deprecated",
+   "deprecated_at": "2026-10-12T10:34:28Z"
+  }
+ ]
+}

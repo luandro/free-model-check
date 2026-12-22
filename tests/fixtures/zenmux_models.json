@@ -1,0 +1,290 @@
+{
+ "data": [
+  {
+   "id": "meta/muse-ember-1.1",
+   "object": "model",
+   "display_name": "Meta: Muse Ember 1.1",
+   "created": 1796795321,
+   "owned_by": "meta",
+   "input_modalities": [
+    "text",
+    "image",
+    "file",
+    "audio",
+    "video"
+   ],
+   "output_modalities": [
+    "text"
+   ],
+   "capabilities": {
+    "reasoning": true
+   },
+   "context_length": 1048576,
+   "max_tokens": 524288,
+   "pricings": {
+    "completion": [
+     {
+      "value": 0,
+      "unit": "perMTokens",
+      "currency": "USD"
+     }
+    ],
+    "input_cache_read": [
+     {
+      "value": 0,
+      "unit": "perMTokens",
+      "currency": "USD"
+     }
+    ],
+    "prompt": [
+     {
+      "value": 0,
+      "unit": "perMTokens",
+      "currency": "USD"
+     }
+    ],
+    "web_search": [
+     {
+      "value": 0,
+      "unit": "perCount",
+      "currency": "USD"
+     }
+    ]
+   },
+   "publish_time": "2026-12-08"
+  },
+  {
+   "id": "sapiens-ai/agnes-2.5-flash",
+   "object": "model",
+   "display_name": "Sapiens AI: Agnes 2.5 Flash",
+   "created": 1786363781,
+   "owned_by": "sapiens-ai",
+   "input_modalities": [
+    "text",
+    "image"
+   ],
+   "output_modalities": [
+    "text"
+   ],
+   "capabilities": {
+    "reasoning": true
+   },
+   "context_length": 524288,
+   "max_tokens": 65536,
+   "pricings": {
+    "completion": [
+     {
+      "value": 0,
+      "unit": "perMTokens",
+      "currency": "USD"
+     }
+    ],
+    "prompt": [
+     {
+      "value": 0,
+      "unit": "perMTokens",
+      "currency": "USD"
+     }
+    ]
+   },
+   "publish_time": "2026-08-10"
+  },
+  {
+   "id": "xiaomi/mimo-v2.5-tts",
+   "object": "model",
+   "display_name": "Xiaomi: MiMo-V2.5-TTS",
+   "created": 1797302650,
+   "owned_by": "xiaomi",
+   "input_modalities": [
+    "text"
+   ],
+   "output_modalities": [
+    "speech"
+   ],
+   "capabilities": {
+    "reasoning": false
+   },
+   "context_length": 0,
+   "pricings": {
+    "prompt": [
+     {
+      "value": 0,
+      "unit": "perMTokens",
+      "currency": "USD"
+     }
+    ]
+   },
+   "publish_time": "2026-04-23"
+  },
+  {
+   "id": "z-ai/glm-4.6v-flash-free",
+   "object": "model",
+   "display_name": "Z.AI: GLM 4.6V Flash (Free)",
+   "created": 1767078394,
+   "owned_by": "z-ai",
+   "input_modalities": [
+    "text",
+    "image",
+    "video",
+    "file"
+   ],
+   "output_modalities": [
+    "text"
+   ],
+   "capabilities": {
+    "reasoning": true
+   },
+   "context_length": 200000,
+   "max_tokens": 128000,
+   "pricings": {
+    "completion": [
+     {
+      "value": 0,
+      "unit": "perMTokens",
+      "currency": "USD",
+      "conditions": {
+       "prompt_tokens": {
+        "unit": "kTokens",
+        "gte": 0,
+        "lt": 32
+       }
+      }
+     },
+     {
+      "value": 0,
+      "unit": "perMTokens",
+      "currency": "USD",
+      "conditions": {
+       "prompt_tokens": {
+        "unit": "kTokens",
+        "gte": 32
+       }
+      }
+     }
+    ],
+    "input_cache_read": [
+     {
+      "value": 0,
+      "unit": "perMTokens",
+      "currency": "USD",
+      "conditions": {
+       "prompt_tokens": {
+        "unit": "kTokens",
+        "gte": 0,
+        "lt": 32
+       }
+      }
+     },
+     {
+      "value": 0,
+      "unit": "perMTokens",
+      "currency": "USD",
+      "conditions": {
+       "prompt_tokens": {
+        "unit": "kTokens",
+        "gte": 32
+       }
+      }
+     }
+    ],
+    "prompt": [
+     {
+      "value": 0,
+      "unit": "perMTokens",
+      "currency": "USD",
+      "conditions": {
+       "prompt_tokens": {
+        "unit": "kTokens",
+        "gte": 0,
+        "lt": 32
+       }
+      }
+     },
+     {
+      "value": 0,
+      "unit": "perMTokens",
+      "currency": "USD",
+      "conditions": {
+       "prompt_tokens": {
+        "unit": "kTokens",
+        "gte": 32
+       }
+      }
+     }
+    ],
+    "web_search": [
+     {
+      "value": 0,
+      "unit": "perCount",
+      "currency": "USD"
+     }
+    ]
+   },
+   "publish_time": "2025-12-08"
+  },
+  {
+   "id": "anthropic/claude-opus-5.6",
+   "object": "model",
+   "display_name": "Anthropic: Claude Opus 5.6",
+   "created": 1797895557,
+   "owned_by": "anthropic",
+   "input_modalities": [
+    "text",
+    "image"
+   ],
+   "output_modalities": [
+    "text"
+   ],
+   "capabilities": {
+    "reasoning": true
+   },
+   "context_length": 1000000,
+   "max_tokens": 128000,
+   "pricings": {
+    "completion": [
+     {
+      "value": 20,
+      "unit": "perMTokens",
+      "currency": "USD"
+     }
+    ],
+    "input_cache_read": [
+     {
+      "value": 0.2,
+      "unit": "perMTokens",
+      "currency": "USD"
+     }
+    ],
+    "input_cache_write_1_h": [
+     {
+      "value": 8,
+      "unit": "perMTokens",
+      "currency": "USD"
+     }
+    ],
+    "input_cache_write_5_min": [
+     {
+      "value": 5,
+      "unit": "perMTokens",
+      "currency": "USD"
+     }
+    ],
+    "prompt": [
+     {
+      "value": 4,
+      "unit": "perMTokens",
+      "currency": "USD"
+     }
+    ],
+    "web_search": [
+     {
+      "value": 0.01,
+      "unit": "perCount",
+      "currency": "USD"
+     }
+    ]
+   },
+   "publish_time": "2026-12-22"
+  }
+ ]
+}

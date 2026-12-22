@@ -1,0 +1,695 @@
+{
+  "known_non_provider_keys": [
+    "AA_API_KEY"
+  ],
+  "providers": [
+    {
+      "id": "aihubmix",
+      "env_any": [
+        "AIHUBMIX_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": "https://aihubmix.com/v1",
+      "list_url": "https://aihubmix.com/api/v1/models",
+      "list_auth": "none",
+      "adapter": "aihubmix",
+      "free_rule": "every price in pricing and pricing_lines is zero; active text chat models only",
+      "class": "zero-priced",
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": "aihubmix",
+      "source_url": "https://docs.aihubmix.com/cn/blogs/free-ai-models.md",
+      "verified_on": "2026-12-22",
+      "exclude": [
+        "gpt-5.5-free",
+        "gpt-image-2-free"
+      ]
+    },
+    {
+      "id": "zenmux",
+      "env_any": [
+        "ZENMUX_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": "https://zenmux.ai/api/v1",
+      "list_url": "https://zenmux.ai/api/v1/models",
+      "list_auth": "none",
+      "adapter": "zenmux",
+      "free_rule": "prompt and completion published as zero and every other price zero; text output only",
+      "class": "zero-priced",
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": "zenmux",
+      "source_url": "https://zenmux.ai/api/v1/models",
+      "verified_on": "2026-12-22"
+    },
+    {
+      "id": "zai",
+      "env_any": [
+        "ZAI_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": "https://api.z.ai/api/paas/v4",
+      "list_url": "https://api.z.ai/api/paas/v4/models",
+      "list_auth": "bearer",
+      "adapter": "documented",
+      "free_rule": "models the pricing page lists as Free in every column",
+      "class": "zero-priced",
+      "limits": null,
+      "trains": null,
+      "trains_source": "https://docs.z.ai/legal-agreement/terms-of-use.md",
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": "zai",
+      "source_url": "https://docs.z.ai/guides/overview/pricing.md",
+      "verified_on": "2026-12-22",
+      "models": [
+        {
+          "id": "glm-4.7-flash",
+          "context": 202752,
+          "tool_call": true
+        },
+        {
+          "id": "glm-4.5-flash",
+          "context": 131072,
+          "tool_call": true
+        },
+        {
+          "id": "glm-4.6v-flash",
+          "context": 131072,
+          "tool_call": true
+        }
+      ]
+    },
+    {
+      "id": "gemini",
+      "env_any": [
+        "GEMINI_API_KEY",
+        "GOOGLE_GENERATIVE_AI_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "list_url": "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+      "list_auth": "header:x-goog-api-key",
+      "adapter": "documented",
+      "free_rule": "text models the pricing page lists as free of charge on the Free Tier",
+      "class": "quota-free",
+      "limits": null,
+      "trains": true,
+      "trains_source": "https://ai.google.dev/gemini-api/terms",
+      "client": null,
+      "overage": "bills",
+      "opencode_provider": "google",
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "verified_on": "2026-12-22",
+      "models": [
+        {
+          "id": "gemini-4-hydrogen",
+          "context": 1048576,
+          "tool_call": true
+        },
+        {
+          "id": "gemini-helium",
+          "context": 1048576,
+          "tool_call": true
+        },
+        {
+          "id": "gemini-3.8-flash",
+          "context": 1048576,
+          "tool_call": true
+        },
+        {
+          "id": "gemini-3.6-flash",
+          "context": 1048576,
+          "tool_call": true
+        },
+        {
+          "id": "gemini-3.5-flash-lite",
+          "context": 1048576,
+          "tool_call": true
+        },
+        {
+          "id": "gemini-3.1-flash-lite",
+          "context": 1048576,
+          "tool_call": true
+        },
+        {
+          "id": "gemini-3-flash-preview",
+          "context": 1048576,
+          "tool_call": true
+        },
+        {
+          "id": "gemini-2.5-flash-lite",
+          "context": 1048576,
+          "tool_call": true
+        },
+        {
+          "id": "gemma-4-31b-it",
+          "context": 262144,
+          "tool_call": true
+        },
+        {
+          "id": "gemma-4-26b-a4b-it",
+          "context": 262144,
+          "tool_call": true
+        }
+      ]
+    },
+    {
+      "id": "groq",
+      "env_any": [
+        "GROQ_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": "https://api.groq.com/openai/v1",
+      "list_url": "https://api.groq.com/openai/v1/models",
+      "list_auth": "bearer",
+      "adapter": "documented",
+      "free_rule": "models in the Free Plan rate limit table",
+      "class": "quota-free",
+      "limits": {
+        "rpm": 10,
+        "rpd": 100,
+        "tpm": 8000,
+        "tpd": 200000,
+        "scope": "model"
+      },
+      "trains": false,
+      "trains_source": "https://console.groq.com/docs/your-data",
+      "client": null,
+      "overage": "hard-stop",
+      "opencode_provider": "groq",
+      "source_url": "https://console.groq.com/docs/rate-limits",
+      "verified_on": "2026-12-22",
+      "models": [
+        {
+          "id": "openai/gpt-oss-120b",
+          "context": 131072,
+          "tool_call": true
+        },
+        {
+          "id": "openai/gpt-oss-20b",
+          "context": 131072,
+          "tool_call": true
+        },
+        {
+          "id": "qwen/qwen3.8-27b",
+          "context": 131072,
+          "tool_call": true
+        }
+      ]
+    },
+    {
+      "id": "openrouter",
+      "env_any": [
+        "OPENROUTER_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": "zero-priced",
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": "openrouter",
+      "source_url": "https://openrouter.ai/docs/api/reference/limits.md",
+      "verified_on": "2026-12-22",
+      "not_queried": "covered by the built-in openrouter source"
+    },
+    {
+      "id": "opencode",
+      "env_any": [
+        "OPENCODE_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": "zero-priced",
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": "opencode",
+      "overage": "unknown",
+      "opencode_provider": "opencode",
+      "source_url": "https://opencode.ai/docs/zen/",
+      "verified_on": "2026-12-22",
+      "not_queried": "covered by the built-in opencode source"
+    },
+    {
+      "id": "kilo",
+      "env_any": [
+        "KILO_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": "zero-priced",
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": "kilo",
+      "source_url": "https://kilo.ai/docs/gateway/models-and-providers",
+      "verified_on": "2026-12-22",
+      "not_queried": "covered by the built-in kilo source"
+    },
+    {
+      "id": "cloudflare",
+      "env_any": [],
+      "env_all": [
+        "CLOUDFLARE_API_TOKEN",
+        "CLOUDFLARE_ACCOUNT_ID"
+      ],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": "quota-free",
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://developers.cloudflare.com/workers-ai/platform/pricing/",
+      "verified_on": "2026-12-22",
+      "not_queried": "account-scoped daily Neuron quota that bills above it on paid plans; no adapter"
+    },
+    {
+      "id": "apinex",
+      "env_any": [
+        "APINEX_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": "quota-free",
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://apinex.bond/llms.txt",
+      "verified_on": "2026-12-22",
+      "not_queried": "model provenance is unverified; no adapter"
+    },
+    {
+      "id": "opencode-go",
+      "env_any": [
+        "OPENCODE_GO_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": null,
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://opencode.ai/docs/go/",
+      "verified_on": "2026-12-22",
+      "not_queried": "paid plan; no adapter"
+    },
+    {
+      "id": "poolside",
+      "env_any": [
+        "POOLSIDE_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": null,
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://docs.poolside.ai/api/overview.md",
+      "verified_on": "2026-12-22",
+      "not_queried": "free access is not confirmed by the provider"
+    },
+    {
+      "id": "qwen",
+      "env_any": [
+        "QWEN_API_KEY",
+        "DASHSCOPE_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": "trial-credit",
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://www.alibabacloud.com/help/en/model-studio/new-free-quota",
+      "verified_on": "2026-12-22",
+      "not_queried": "expiring trial quota that bills by default"
+    },
+    {
+      "id": "freellmapi",
+      "env_any": [
+        "FREELLMAPI_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": null,
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://github.com/tashfeenahmed/freellmapi",
+      "verified_on": "2026-12-22",
+      "not_queried": "self-hosted router over other keys; would count routes twice"
+    },
+    {
+      "id": "subq",
+      "env_any": [
+        "SUBQ_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": null,
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://docs.subq.ai/markdown/using-the-api/models.md",
+      "verified_on": "2026-12-22",
+      "not_queried": "priced, no free models"
+    },
+    {
+      "id": "mistral",
+      "env_any": [
+        "MISTRAL_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": null,
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://docs.mistral.ai/deployment/ai-studio/tier",
+      "verified_on": "2026-12-22",
+      "not_queried": "no free API access (free mode returns 402)"
+    },
+    {
+      "id": "huggingface",
+      "env_any": [
+        "HF_TOKEN"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": null,
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://huggingface.co/docs/inference-providers/pricing",
+      "verified_on": "2026-12-22",
+      "not_queried": "free users get no inference credits"
+    },
+    {
+      "id": "ollama-cloud",
+      "env_any": [
+        "OLLAMA_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": null,
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://ollama.com/pricing",
+      "verified_on": "2026-12-22",
+      "not_queried": "no free cloud plan found"
+    },
+    {
+      "id": "deepseek",
+      "env_any": [
+        "DEEPSEEK_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": null,
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://api-docs.deepseek.com/quick_start/pricing",
+      "verified_on": "2026-12-22",
+      "not_queried": "priced, no free models"
+    },
+    {
+      "id": "together",
+      "env_any": [
+        "TOGETHER_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": null,
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://docs.together.ai/docs/rate-limits",
+      "verified_on": "2026-12-22",
+      "not_queried": "no official free tier found"
+    },
+    {
+      "id": "tinfoil",
+      "env_any": [
+        "TINFOIL_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": null,
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://docs.tinfoil.sh/pricing.md",
+      "verified_on": "2026-12-22",
+      "not_queried": "prepaid, no free models"
+    },
+    {
+      "id": "replicate",
+      "env_any": [
+        "REPLICATE_API_TOKEN"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": "trial-credit",
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://replicate.com/docs/topics/billing",
+      "verified_on": "2026-12-22",
+      "not_queried": "limited tryout, then billing"
+    },
+    {
+      "id": "tencentcode",
+      "env_any": [
+        "TENCENTCODE_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": null,
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://cloud.tencent.com/document/product/1823/130092",
+      "verified_on": "2026-12-22",
+      "not_queried": "probably a paid coding plan; terms could not be read"
+    },
+    {
+      "id": "nvidia",
+      "env_any": [
+        "NVIDIA_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": "trial-credit",
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://forums.developer.nvidia.com/t/nvidia-nim-faq/300317",
+      "verified_on": "2026-12-22",
+      "not_queried": "trial access for evaluation only; no prices published and no adapter"
+    },
+    {
+      "id": "cohere",
+      "env_any": [
+        "COHERE_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": "quota-free",
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://docs.cohere.com/docs/rate-limits",
+      "verified_on": "2026-12-22",
+      "not_queried": "trial key with a monthly call cap; no adapter"
+    },
+    {
+      "id": "sambanova",
+      "env_any": [
+        "SAMBANOVA_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": "quota-free",
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://docs.sambanova.ai/docs/en/models/rate-limits",
+      "verified_on": "2026-12-22",
+      "not_queried": "very small free quota and no adapter"
+    },
+    {
+      "id": "cerebras",
+      "env_any": [
+        "CEREBRAS_API_KEY"
+      ],
+      "env_all": [],
+      "base_url": null,
+      "list_url": null,
+      "list_auth": "none",
+      "adapter": null,
+      "free_rule": null,
+      "class": "trial-credit",
+      "limits": null,
+      "trains": null,
+      "trains_source": null,
+      "client": null,
+      "overage": "unknown",
+      "opencode_provider": null,
+      "source_url": "https://inference-docs.cerebras.ai/support/rate-limits",
+      "verified_on": "2026-12-22",
+      "not_queried": "expiring credit that needs a payment method"
+    }
+  ]
+}
