@@ -25,13 +25,124 @@
 #
 set -euo pipefail
 
+# Keys are resolved at run time and never written to disk: inherited
+# environment first, then the keyring through secret-tool, then a repo .env read
+# in place. Only names are ever printed. install.sh sources this file to get the
+# same resolution (see the return below).
+secret_tool_bin() {
+    local c
+    for c in "${AH_SECRET_TOOL:-}" "$HOME/.linuxbrew/.linuxbrew/bin/secret-tool" \
+        /home/linuxbrew/.linuxbrew/bin/secret-tool /usr/bin/secret-tool \
+        /usr/local/bin/secret-tool "$(command -v secret-tool 2>/dev/null || true)"; do
+        if [[ -n "$c" && -x "$c" ]]; then
+            printf '%s\n' "$c"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Allowlist of variable names: AA_API_KEY, OPENROUTER_API_KEY and every env_any /
+# env_all entry in model_providers.json. Never PATH, LD_PRELOAD and the like.
+key_names() {
+    python3 - "$1" <<'PY'
+import json, re, sys
+names = ["AA_API_KEY", "OPENROUTER_API_KEY"]
+def walk(node):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in ("env_any", "env_all") and isinstance(value, list):
+                names.extend(v for v in value if isinstance(v, str))
+            else:
+                walk(value)
+    elif isinstance(node, list):
+        for value in node:
+            walk(value)
+try:
+    with open(sys.argv[1]) as handle:
+        walk(json.load(handle))
+except FileNotFoundError:
+    pass
+except (OSError, ValueError) as exc:
+    print(f"warning: cannot read {sys.argv[1]}: {type(exc).__name__}", file=sys.stderr)
+banned = re.compile(r"^(PATH|HOME|SHELL|IFS|ENV|BASH_ENV|PYTHON.*|LD_.*)$")
+for name in dict.fromkeys(names):
+    if re.fullmatch(r"[A-Z_][A-Z0-9_]*", name) and not banned.match(name):
+        print(name)
+PY
+}
+
+# Value of $2 in the .env file $1, parsed as data (never sourced): optional
+# "export ", KEY=VALUE, whitespace trimmed, one pair of quotes stripped. The
+# grammar matches the probe's reader.
+dotenv_value() {
+    local key value first last found=""
+    [[ -f "$1" ]] || return 0
+    while IFS='=' read -r key value || [[ -n "$key" ]]; do
+        [[ -z "$key" || "$key" =~ ^[[:space:]]*# ]] && continue
+        key="${key#"${key%%[![:space:]]*}"}"
+        key="${key#export }"
+        key="${key//[[:space:]]/}"
+        [[ "$key" == "$2" ]] || continue
+        value="${value%$'\r'}"
+        value="${value#"${value%%[![:space:]]*}"}"
+        value="${value%"${value##*[![:space:]]}"}"
+        if [[ ${#value} -ge 2 ]]; then
+            first="${value:0:1}"
+            last="${value: -1}"
+            if [[ "$first" == "$last" && ( "$first" == '"' || "$first" == "'" ) ]]; then
+                value="${value:1:${#value}-2}"
+            fi
+        fi
+        found="$value"
+    done < "$1"
+    printf '%s' "$found"
+}
+
+# load_keys PROVIDERS_JSON DOTENV: export every allowlisted name that has a
+# value, and set KEYS_FOUND to "NAME (source)" entries.
+KEYS_FOUND=()
+load_keys() {
+    local providers="$1" dotenv="$2" name value source tool
+    tool="$(secret_tool_bin || true)"
+    KEYS_FOUND=()
+    for name in $(key_names "$providers"); do
+        value="${!name:-}"
+        source="environment"
+        if [[ -z "$value" && -n "$tool" ]]; then
+            # No timeout(1) wrapper: under a systemd unit it breaks the capture.
+            value="$("$tool" lookup service "${AH_SECRET_SERVICE:-agent-harnesses}" username "$name" 2>/dev/null || true)"
+            source="keyring"
+        fi
+        if [[ -z "$value" && -n "$dotenv" ]]; then
+            value="$(dotenv_value "$dotenv" "$name")"
+            source=".env"
+        fi
+        if [[ -n "$value" ]]; then
+            export "$name=$value"
+            KEYS_FOUND+=("$name ($source)")
+        fi
+    done
+    # Not a key: the providers the user attests are not billed.
+    if [[ -z "${FREE_MODELS_UNBILLED:-}" && -n "$dotenv" ]]; then
+        value="$(dotenv_value "$dotenv" FREE_MODELS_UNBILLED)"
+        if [[ -n "$value" ]]; then
+            export "FREE_MODELS_UNBILLED=$value"
+        fi
+    fi
+}
+
+# Sourced (by install.sh): only the functions above are wanted.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    return 0
+fi
+
 # Original argv, captured before the parse loop shifts it away: the lock helper
 # re-execs this script with the same arguments, so they must survive parsing.
 ORIG_ARGS=("$@")
 
 STATE_DIR="${STATE_DIR:-$HOME/.software-factory}"
 LOCK_FILE="$STATE_DIR/refresh.lock"
-ENV_FILE="$STATE_DIR/free-models.env"
 MANIFEST="$STATE_DIR/installed-manifest"
 CATALOGUE="$STATE_DIR/free_models.json"
 PROBE="$STATE_DIR/free-models-probe.py"
@@ -78,10 +189,10 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo "mkdir -p \"$STATE_DIR\""
     echo "python3 \"$STATE_DIR/free-models-lock.py\" \"$LOCK_FILE\" 900 bash \"$0\" \"\${ORIG_ARGS[@]}\"  # holds exclusive flock on fd 9"
     if [ "$SKIP_FILTER" -eq 0 ]; then
-        echo "timeout 300 python3 \"$STATE_DIR/free_model_filter.py\" --require-agent-ready --output-prefix \"$STATE_DIR/staging-\$\$/free_models\""
+        echo "timeout 900 python3 \"$STATE_DIR/free_model_filter.py\" --require-agent-ready --output-prefix \"$STATE_DIR/staging-\$\$/free_models\""
         echo "# validate staged catalogue, then mv -f each free_models* into \"$STATE_DIR\""
     fi
-    echo "python3 \"$PROBE\" --catalogue \"$CATALOGUE\" --state \"$STATE_FILE\" --env-file \"$ENV_FILE\""
+    echo "python3 \"$PROBE\" --catalogue \"$CATALOGUE\" --state \"$STATE_FILE\" --previous-state \"$STATE_FILE\""
     exit 0
 fi
 
@@ -181,39 +292,33 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 77
 fi
 
-# 5. Load credentials from $ENV_FILE as data (never printed).
-if [ -f "$ENV_FILE" ]; then
-    # Grammar matches install.sh and the probe: optional "export ", KEY=VALUE,
-    # surrounding whitespace trimmed and one pair of surrounding quotes stripped.
-    # Only the three keys the pipeline needs are exported -- never PATH,
-    # LD_PRELOAD, or anything else that happens to be in the file.
-    while IFS='=' read -r key value; do
-        case "$key" in
-            ''|'#'*) continue ;;
-        esac
-        key="${key#export }"
-        key="${key//[[:space:]]/}"
-        value="${value%$'\r'}"
-        # Trim surrounding whitespace.
-        value="${value#"${value%%[![:space:]]*}"}"
-        value="${value%"${value##*[![:space:]]}"}"
-        # Strip one matching pair of surrounding quotes.
-        first="${value:0:1}"
-        last="${value: -1}"
-        if [ "${#value}" -ge 2 ] && [ "$first" = "$last" ] && \
-           { [ "$first" = '"' ] || [ "$first" = "'" ]; }; then
-            value="${value:1:${#value}-2}"
-        fi
-        case "$key" in
-            AA_API_KEY|OPENROUTER_API_KEY|OPENCODE_BIN)
-                if printf '%s' "$key" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*$'; then
-                    export "$key=$value"
-                fi
-                ;;
-        esac
-    done < "$ENV_FILE"
-else
-    echo "warning: env file $ENV_FILE not found; continuing" >&2
+# 5. Resolve keys into the environment (names only are printed).
+load_keys "$STATE_DIR/model_providers.json" "${FREE_MODELS_ENV_FILE:-}"
+echo "keys found: ${KEYS_FOUND[*]:-none}" >&2
+
+# The user manager has no network-online.target, so wait here for connectivity
+# (a boot or resume tick). Give up after FREE_MODELS_NET_WAIT seconds and let the
+# run fail on its own.
+net_wait="${FREE_MODELS_NET_WAIT:-120}"
+waited=0
+while [ "$waited" -lt "$net_wait" ]; do
+    if python3 - <<'PY'
+import sys, urllib.error, urllib.request
+try:
+    urllib.request.urlopen(urllib.request.Request("https://models.dev/", method="HEAD"), timeout=5)
+except urllib.error.HTTPError:
+    pass
+except Exception:
+    sys.exit(1)
+PY
+    then
+        break
+    fi
+    sleep 5
+    waited=$((waited + 10))
+done
+if [ "$net_wait" -gt 0 ] && [ "$waited" -ge "$net_wait" ]; then
+    echo "warning: no network after ${net_wait}s; trying anyway" >&2
 fi
 
 # 6. Filter step (unless --skip-filter).
@@ -244,7 +349,8 @@ if [ "$SKIP_FILTER" -eq 0 ]; then
     trap 'rm -rf "$STAGE"' EXIT
 
     rc=0
-    timeout 300 python3 "$STATE_DIR/free_model_filter.py" --require-agent-ready --output-prefix "$STAGE/free_models" || rc=$?
+    timeout 900 python3 "$STATE_DIR/free_model_filter.py" --require-agent-ready --output-prefix "$STAGE/free_models" \
+        --previous "$CATALOGUE" || rc=$?
     if [ "$rc" -ne 0 ]; then
         echo "catalogue refresh failed; keeping previous catalogue" >&2
         exit 78
@@ -274,10 +380,55 @@ PY
         exit 79
     fi
 
+    # Keep the previous catalogue when the new one is empty, or smaller because a
+    # feed failed. The second case is accepted once the previous catalogue is over
+    # 24 hours old, so a feed that stays dead cannot freeze the pipeline.
+    grc=0
+    python3 - "$CATALOGUE" "$STAGE/free_models.json" <<'PY' || grc=$?
+import json, sys, time
+try:
+    with open(sys.argv[1]) as handle:
+        old = json.load(handle)
+    old_models = old["models"] + old.get("unproven", [])
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(0)
+with open(sys.argv[2]) as handle:
+    new = json.load(handle)
+new_models = new["models"] + new.get("unproven", [])
+if old["models"] and not new["models"]:
+    print("new catalogue is empty", file=sys.stderr)
+    sys.exit(1)
+if len(new_models) >= len(old_models):
+    sys.exit(0)
+summary = new["summary"]
+failed = {n for n, s in (summary.get("sources") or {}).items() if not s.get("ok", True)}
+failed |= {e.split(":", 1)[0] for e in summary.get("source_errors") or []}
+def routes(models):
+    return {(r.get("provider"), r.get("route_model")): r.get("source")
+            for m in models for r in m.get("free_routes", [])}
+kept = routes(new_models)
+lost = {source for route, source in routes(old_models).items() if route not in kept}
+culprits = sorted(failed & lost)
+age = time.time() - ((old.get("summary") or {}).get("generated_unix") or 0)
+if culprits and age < 24 * 3600:
+    print(f"catalogue dropped from {len(old_models)} to {len(new_models)} models "
+          f"because of failed sources: {', '.join(culprits)}", file=sys.stderr)
+    sys.exit(1)
+PY
+    if [ "$grc" -ne 0 ]; then
+        echo "rejecting the new catalogue; keeping previous catalogue" >&2
+        exit 80
+    fi
+
     # Publish atomically: mv each staged free_models* regular file into $STATE_DIR.
     # A destination this installer does not own is never overwritten: a refresh
     # must not claim a pre-existing catalogue, or uninstall would later delete it.
     # A skipped file is removed from staging so the next run starts clean.
+    # Copy the previous catalogue before it is replaced, to report what changed.
+    if [ -f "$CATALOGUE" ]; then
+        cp "$CATALOGUE" "$STAGE/previous.json"
+    fi
+
     for f in "$STAGE"/free_models*; do
         if [ -f "$f" ]; then
             dest="$STATE_DIR/$(basename "$f")"
@@ -349,6 +500,11 @@ PY
         fi
     done
 
+    if [ -f "$STATE_DIR/free_model_changes.py" ] && [ -f "$STAGE/previous.json" ]; then
+        timeout 60 python3 "$STATE_DIR/free_model_changes.py" "$STAGE/previous.json" "$CATALOGUE" >&2 ||
+            echo "warning: could not compute catalogue changes" >&2
+    fi
+
     rm -rf "$STAGE"
     trap - EXIT
 fi
@@ -396,8 +552,14 @@ if [ -e "$STATE_FILE" ] || [ -L "$STATE_FILE" ]; then
     fi
 fi
 PROBE_TMP="$STATE_FILE.tmp.$$"
-timeout 700 python3 "$PROBE" --catalogue "$CATALOGUE" --state "$PROBE_TMP" --env-file "$ENV_FILE" \
+timeout 700 python3 "$PROBE" --catalogue "$CATALOGUE" --state "$PROBE_TMP" --previous-state "$STATE_FILE" \
     --expect-sha256 "$cat_recorded" || prc=$?
+if [ "$prc" -eq 5 ]; then
+    # Offline sweep: the probe wrote nothing. The next tick tries again.
+    rm -f "$PROBE_TMP"
+    echo "probe found no network; keeping the previous state" >&2
+    exit 0
+fi
 if [ "$prc" -ne 0 ]; then
     rm -f "$PROBE_TMP"
     echo "probe failed (exit $prc)" >&2

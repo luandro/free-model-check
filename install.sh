@@ -16,7 +16,10 @@ INTERVAL_PROBE="30m"
 DO_UPDATE=0
 DO_UNINSTALL=0
 DRY_RUN=0
-HARNESS_INTEGRATION=1
+HARNESS_INTEGRATION=0
+# Optional files, installed beside free_model_filter.py when the checkout has them.
+OPTIONAL_MODULES=(free_model_providers.py model_providers.json free_model_cache.py
+    free_model_changes.py scripts/free-models-pick.py scripts/free-models-roster.py)
 
 die() {
     local code="${2:-1}"
@@ -29,6 +32,7 @@ usage() {
 Usage: install.sh [options]
   --interval-refresh X   default 4h; accept 1h..4h (hours only, reject longer)
   --interval-probe X     default 30m; accept 15m..60m (minutes only)
+  --harness-integration     add a block to the shared AGENTS.md (default: off)
   --no-harness-integration
   --update
   --uninstall
@@ -117,6 +121,36 @@ acquire_lock() {
     exec python3 "$LOCK_HELPER" "$lock" "$wait" bash "$0" "${ORIG_ARGS[@]}"
 }
 
+# Older installs wrote key values to $STATE_DIR/free-models.env, inside a git
+# repo. Move an owned copy out of it (mode 600) instead of deleting it.
+archive_old_env() {
+    local old="$STATE_DIR/free-models.env" dir dest tmp
+    [[ -e "$old" || -L "$old" ]] || return 0
+    if [[ -L "$old" || ! -f "$old" ]] || ! manifest_has "$old"; then
+        printf 'WARNING: %s is not an installer-owned file; leaving it alone\n' "$old" >&2
+        return 0
+    fi
+    dir="${XDG_STATE_HOME:-$HOME/.local/state}/free-model-check/archive"
+    mkdir -p "$dir"
+    chmod 700 "$dir"
+    dest="$dir/free-models.env.$(date +%Y%m%dT%H%M%S).$$"
+    mv "$old" "$dest"
+    chmod 600 "$dest"
+    tmp="$(mktemp "$STATE_DIR/manifest.XXXXXX")"
+    awk -v p="$old sha256:" 'index($0, p) != 1' "$MANIFEST" >"$tmp"
+    mv "$tmp" "$MANIFEST"
+    printf 'NOTE: keys are no longer written to disk. Moved %s to %s; it still holds key values.\n' "$old" "$dest" >&2
+}
+
+# agent-harnesses requires a snapshot of a file before it is changed.
+snapshot_agents() {
+    local dir
+    dir="$HOME/Dev/agent-harnesses/backups/free-model-check-$(date +%Y%m%d-%H%M%S)-$$"
+    mkdir -p "$dir" || die "cannot create $dir" 1
+    cp "$1" "$dir/AGENTS.md" || die "cannot snapshot $1 to $dir" 1
+    printf 'Snapshot of %s: %s (record the change in agent-harnesses docs)\n' "$1" "$dir" >&2
+}
+
 # Replaced by part 3; present now so --uninstall is not silently ignored.
 do_uninstall() {
     # Bail out before touching the filesystem: a bare --uninstall on a machine
@@ -133,6 +167,8 @@ do_uninstall() {
     # Acquire the lock through the hardened helper (O_NOFOLLOW|O_NONBLOCK open,
     # regular-file check, bounded flock), same as the install path.
     acquire_lock "$STATE_DIR/refresh.lock" 120
+
+    archive_old_env
 
     local -a units=()
     local -a unit_hashes=()
@@ -333,8 +369,9 @@ do_uninstall() {
                     # Preserve the original mode across the atomic mv (mktemp is 0600).
                     local agents_mode
                     agents_mode="$(stat -Lc '%a' "$agents_md_path" 2>/dev/null || true)"
+                    snapshot_agents "$agents_md_path"
                     mv "$tmp_agents" "$agents_md_path"
-                    [[ -n "$agents_mode" ]] && chmod "$agents_mode" "$agents_md_path" 2>/dev/null || true
+                    if [[ -n "$agents_mode" ]]; then chmod "$agents_mode" "$agents_md_path" 2>/dev/null || true; fi
                     agents_md_removed=1
                 else
                     printf 'WARNING: AGENTS.md block was modified; leaving it alone\n' >&2
@@ -478,6 +515,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --interval-refresh) [[ $# -ge 2 ]] || die "--interval-refresh needs a value"; INTERVAL_REFRESH="$2"; shift 2 ;;
         --interval-probe) [[ $# -ge 2 ]] || die "--interval-probe needs a value"; INTERVAL_PROBE="$2"; shift 2 ;;
+        --harness-integration) HARNESS_INTEGRATION=1; shift ;;
         --no-harness-integration) HARNESS_INTEGRATION=0; shift ;;
         --update) DO_UPDATE=1; shift ;;
         --uninstall) DO_UNINSTALL=1; shift ;;
@@ -563,42 +601,6 @@ OPENCODE_BIN="$(command -v opencode)" || die "opencode not found in PATH"
 OPENCODE_BIN="$(readlink -f "$OPENCODE_BIN")"
 command -v systemctl >/dev/null || die "systemctl not found"
 command -v systemd-analyze >/dev/null || die "systemd-analyze not found"
-[[ -f "$REPO_ROOT/.env" ]] || die "$REPO_ROOT/.env not found"
-
-# Extract credentials: parse "$REPO_ROOT/.env" as data (never sourced).
-# The grammar matches the probe's reader: optional "export ", KEY=VALUE, and one
-# pair of surrounding quotes stripped. Three parsers with three grammars meant a
-# valid .env line could be rejected by one and accepted by another.
-AA_API_KEY=""
-OPENROUTER_API_KEY=""
-while IFS='=' read -r key value; do
-    [[ -z "$key" || "$key" =~ ^[[:space:]]*# ]] && continue
-    # Trim surrounding whitespace before stripping "export ": an indented
-    # "  export KEY=..." would otherwise leave "exportKEY" after the prefix
-    # removal and the credential would be ignored.
-    key="${key#"${key%%[![:space:]]*}"}"
-    key="${key%"${key##*[![:space:]]}"}"
-    key="${key#export }"
-    key="${key//[[:space:]]/}"
-    value="${value%$'\r'}"
-    value="${value#"${value%%[![:space:]]*}"}"
-    value="${value%"${value##*[![:space:]]}"}"
-    # Strip one matching pair of surrounding quotes. A case pattern cannot be
-    # used here: quoting a double quote inside a case pattern is parsed
-    # inconsistently, which left "value" wrapped in its quotes.
-    if [[ ${#value} -ge 2 ]]; then
-        first="${value:0:1}"
-        last="${value: -1}"
-        if [[ "$first" == "$last" && ( "$first" == '"' || "$first" == "'" ) ]]; then
-            value="${value:1:${#value}-2}"
-        fi
-    fi
-    case "$key" in
-        AA_API_KEY) AA_API_KEY="$value" ;;
-        OPENROUTER_API_KEY) OPENROUTER_API_KEY="$value" ;;
-    esac
-done < "$REPO_ROOT/.env"
-[[ -n "$AA_API_KEY" ]] || die "AA_API_KEY missing from .env"
 
 # Step 2
 mkdir -p "$STATE_DIR"
@@ -628,7 +630,6 @@ acquire_lock "$STATE_DIR/refresh.lock" 120
 # symlinked one would let the child SKILL.md check pass straight through it, so
 # the later "install" would write through the symlink into another directory.
 preflight_paths=(
-    "$STATE_DIR/free-models.env"
     "$STATE_DIR/free-models-probe.py"
     "$STATE_DIR/free-models-refresh.sh"
     "$STATE_DIR/free-models-lock.py"
@@ -641,6 +642,9 @@ preflight_paths=(
     "$HOME/.config/systemd/user/free-models-probe.service"
     "$HOME/.config/systemd/user/free-models-probe.timer"
 )
+for module in "${OPTIONAL_MODULES[@]}"; do
+    [[ -f "$REPO_ROOT/$module" ]] && preflight_paths+=("$STATE_DIR/${module##*/}")
+done
 
 manifest_rows() {
     # Print the rows of one section. sed's range form runs to EOF when the
@@ -769,29 +773,29 @@ fi
     # absence must not block installing the scripts, units, and bootstrap.
 }
 
-# Step 5: Credentials
-CRED_FILE="$STATE_DIR/free-models.env"
-# Never write the API key through a symlink swapped in at the credential path.
-[[ -L "$CRED_FILE" ]] && die "$CRED_FILE is a symlink; refusing to write credentials through it" 1
-# Write to a temporary file and replace the entry: an in-place write would
-# truncate the inode, and a destination that is a hard link to an unrelated
-# file shares that inode, so the secret would be written into that file too.
-CRED_TMP="$(mktemp "$STATE_DIR/.free-models.env.XXXXXX")"
-if ! {
-    printf 'AA_API_KEY=%s\n' "$AA_API_KEY"
-    if [[ -n "$OPENROUTER_API_KEY" ]]; then
-        printf 'OPENROUTER_API_KEY=%s\n' "$OPENROUTER_API_KEY"
-    else
-        printf 'WARNING: OPENROUTER_API_KEY absent from .env\n' >&2
+archive_old_env
+
+# Step 5: Credentials. Nothing is written: keys are resolved now for the
+# bootstrap, and again by the wrapper on every run.
+# /dev/null: following it makes shellcheck read its "return when sourced" as ours.
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/free-models-refresh.sh"
+load_keys "$REPO_ROOT/model_providers.json" "$REPO_ROOT/.env"
+printf 'Keys found: %s\n' "${KEYS_FOUND[*]:-none}"
+for found in "${KEYS_FOUND[@]}"; do
+    if [[ "$found" == *" (environment)" ]]; then
+        printf 'NOTE: %s comes from this shell; the timers see it only if it is also in the keyring, the repo .env or the systemd user environment\n' "${found%% *}" >&2
     fi
-    printf 'OPENCODE_BIN=%s\n' "$OPENCODE_BIN"
-} >"$CRED_TMP"; then
-    rm -f "$CRED_TMP"
-    die "failed to write $CRED_FILE" 1
+done
+[[ -n "${AA_API_KEY:-}" ]] || die "AA_API_KEY not found in the environment, the keyring or $REPO_ROOT/.env"
+export OPENCODE_BIN
+# A provider list, not a secret, so it may go in the units for the timers. The
+# character check keeps it from adding lines to a unit file.
+UNBILLED_LINE=""
+if [[ -n "${FREE_MODELS_UNBILLED:-}" ]]; then
+    [[ "$FREE_MODELS_UNBILLED" =~ ^[A-Za-z0-9_,\ -]+$ ]] || die "FREE_MODELS_UNBILLED must be a list of provider ids"
+    UNBILLED_LINE="Environment=\"FREE_MODELS_UNBILLED=$FREE_MODELS_UNBILLED\""
 fi
-chmod 600 "$CRED_TMP" 2>/dev/null || true
-mv -f "$CRED_TMP" "$CRED_FILE"
-manifest_add "[files]" "$CRED_FILE sha256:$(sha_of "$CRED_FILE")"
 
 # Step 6: Install scripts
 # Install scripts: the filter is copied as well, so the timers do not depend on
@@ -805,6 +809,12 @@ install -m 0755 "$REPO_ROOT/scripts/free-models-lock.py" "$STATE_DIR/free-models
 manifest_add "[files]" "$STATE_DIR/free-models-lock.py sha256:$(sha_of "$STATE_DIR/free-models-lock.py")"
 install -m 0644 "$REPO_ROOT/free_model_filter.py" "$STATE_DIR/free_model_filter.py"
 manifest_add "[files]" "$STATE_DIR/free_model_filter.py sha256:$(sha_of "$STATE_DIR/free_model_filter.py")"
+for module in "${OPTIONAL_MODULES[@]}"; do
+    [[ -f "$REPO_ROOT/$module" ]] || continue
+    dest="$STATE_DIR/${module##*/}"
+    install -m 0644 "$REPO_ROOT/$module" "$dest"
+    manifest_add "[files]" "$dest sha256:$(sha_of "$dest")"
+done
 # The skill is read through the symlink, so it must not live only in the repo.
 install -d "$STATE_DIR/skills/free-models-junior"
 install -m 0644 "$REPO_ROOT/scripts/skills/free-models-junior/SKILL.md" \
@@ -821,19 +831,25 @@ mkdir -p "$UNIT_DIR"
 publish_file "$UNIT_DIR/free-models-refresh.service" 644 <<EOF
 [Unit]
 Description=Refresh free model catalogue and rebuild the junior state file
-After=network-online.target
-Wants=network-online.target
 
 [Service]
 Type=oneshot
 Environment=STATE_DIR="$STATE_DIR"
+Environment="OPENCODE_BIN=$OPENCODE_BIN"
+Environment="FREE_MODELS_ENV_FILE=$REPO_ROOT/.env"
+$UNBILLED_LINE
 ExecStart="$STATE_DIR/free-models-refresh.sh"
 WorkingDirectory="$STATE_DIR"
 # Exit 75 means another run held the lock: routine, not a failure.
 SuccessExitStatus=75
+# A failed refresh (feed down, rejected catalogue) is retried well before the
+# next tick. Ownership and partial-install errors need the user, not a retry.
+Restart=on-failure
+RestartSec=20min
+RestartPreventExitStatus=74 76 77
 # A run that hangs (e.g. a probe child that will not die) must not hold the
 # lock forever and starve every later tick.
-TimeoutStartSec=1800
+TimeoutStartSec=3600
 EOF
 manifest_add "[units]" "free-models-refresh.service sha256:$(sha_of "$UNIT_DIR/free-models-refresh.service")"
 
@@ -854,12 +870,13 @@ manifest_add "[units]" "free-models-refresh.timer sha256:$(sha_of "$UNIT_DIR/fre
 publish_file "$UNIT_DIR/free-models-probe.service" 644 <<EOF
 [Unit]
 Description=Probe free model availability
-After=network-online.target
-Wants=network-online.target
 
 [Service]
 Type=oneshot
 Environment=STATE_DIR="$STATE_DIR"
+Environment="OPENCODE_BIN=$OPENCODE_BIN"
+Environment="FREE_MODELS_ENV_FILE=$REPO_ROOT/.env"
+$UNBILLED_LINE
 ExecStart="$STATE_DIR/free-models-refresh.sh" --skip-filter
 WorkingDirectory="$STATE_DIR"
 SuccessExitStatus=75
@@ -971,23 +988,16 @@ if [[ $HARNESS_INTEGRATION -eq 1 ]]; then
                 # mktemp creates 0600; restore the original mode so the shared
                 # instructions file keeps its permissions across the atomic mv.
                 agents_mode="$(stat -Lc '%a' "$AGENTS_MD_PATH" 2>/dev/null || true)"
+                snapshot_agents "$AGENTS_MD_PATH"
                 mv "$tmp_agents" "$AGENTS_MD_PATH"
-                [[ -n "$agents_mode" ]] && chmod "$agents_mode" "$AGENTS_MD_PATH" 2>/dev/null || true
+                if [[ -n "$agents_mode" ]]; then chmod "$agents_mode" "$AGENTS_MD_PATH" 2>/dev/null || true; fi
                 agents_block_owned=1
             fi
         else
             printf 'WARNING: AGENTS.md already has a free-models-junior block; leaving it alone\n' >&2
         fi
     else
-        # Backup before append, inside the state dir so it is recorded and
-        # removed by --uninstall rather than left in the user's tracked repo.
-        backup_dir="$STATE_DIR/backups"
-        mkdir -p "$backup_dir" || printf 'WARNING: could not create backup dir\n' >&2
-        backup_file="$backup_dir/AGENTS.md.$(date +%Y%m%dT%H%M%S).bak"
-        cp "$AGENTS_MD_PATH" "$backup_file" 2>/dev/null || printf 'WARNING: backup failed\n' >&2
-        if [[ -f "$backup_file" ]]; then
-            manifest_add "[files]" "$backup_file sha256:$(sha_of "$backup_file")"
-        fi
+        snapshot_agents "$AGENTS_MD_PATH"
         # Append block
         {
             printf '\n'
@@ -1099,7 +1109,7 @@ publish_catalogue() {
     local src
     for src in "$STAGE"/free_models*; do
         [[ -f "$src" ]] || continue
-        local dest="$STATE_DIR/$(basename "$src")"
+        local dest="$STATE_DIR/${src##*/}"
         # Hash the staged bytes before publishing, so the recorded digest
         # describes exactly what we are about to move.
         local src_hash
@@ -1169,7 +1179,7 @@ trap cleanup_staging_on_failure EXIT
 stage_ready=0
 if [[ $stage_ready -eq 0 ]]; then
     # On --update with an owned, unchanged catalogue there is nothing to rebuild:
-    # the timer already refreshed it, so re-running the filter would spend 300 s
+    # the timer already refreshed it, so re-running the filter would spend minutes
     # and an AA request only to discard every byte at publish time.
     # Anchored lookup (a row that starts with "<path> sha256:"), so a row for a
     # different path merely ending in the catalogue path cannot authorize it.
@@ -1213,8 +1223,8 @@ PY
     fi
 fi
 if [[ $stage_ready -eq 0 ]]; then
-    timeout 300 python3 "$STATE_DIR/free_model_filter.py" --require-agent-ready \
-        --output-prefix "$STAGE/free_models" || die "catalogue bootstrap failed" 1
+    timeout 900 python3 "$STATE_DIR/free_model_filter.py" --require-agent-ready \
+        --output-prefix "$STAGE/free_models" --previous "$STATE_DIR/free_models.json" || die "catalogue bootstrap failed" 1
     # Validate the staged catalogue before publishing anything.
     python3 - "$STAGE/free_models.json" <<'PY' || die "bootstrap JSON validation failed" 1
 import json, sys
@@ -1257,8 +1267,7 @@ else
     timeout 700 python3 "$STATE_DIR/free-models-probe.py" \
         --catalogue "$STATE_DIR/free_models.json" \
         --expect-sha256 "$cat_hash" \
-        --state "$PROBE_STATE" \
-        --env-file "$STATE_DIR/free-models.env" || probe_rc=$?
+        --state "$PROBE_STATE" --previous-state "$STATE_DIR/free_models_junior.json" || probe_rc=$?
     if [[ $probe_rc -ne 0 ]]; then
         # A stale or pre-existing catalogue is not fatal: keep what is there and
         # let the scheduled refresh sort it out.
