@@ -1449,38 +1449,14 @@ def previous_spend(state_path: Path, today: str) -> dict[str, int]:
     return {}
 
 
-def prune_previous(previous_path: Path, state_path: Path,
-                   done: dict[tuple[str, str], dict[str, Any]], stamp: dict[str, Any]) -> bool:
-    """Copy the previous state without what the current catalogue rules out.
-
-    An offline sweep keeps the previous probe results, but only for routes that
-    are still listed as free and attested: a new price or a withdrawn attestation
-    does not depend on this sweep's network. What is left matches the current
-    catalogue, so it carries that catalogue's stamp; otherwise the roster would
-    refuse it and keep a route that now costs money. True when a state was written.
-    """
-    changed = False
+def same_facts(previous_path: Path, payload: dict[str, Any]) -> bool:
+    """True when the previous state has this catalogue and these models."""
     try:
-        data = json.loads(previous_path.read_text(encoding="utf-8"))
-        for model in data["models"]:
-            kept = []
-            for route in model["routes"]:
-                current = done.get((route["provider"], route["route_model"]))
-                if current is None:
-                    changed = True
-                    continue
-                if current.get("attested") is False and route.get("attested") is not False:
-                    route, changed = current, True
-                kept.append(route)
-            model["routes"] = kept
-            model["best_available_route"] = best_route(kept)
-        data["models"] = [model for model in data["models"] if model["routes"]]
-        data.update(stamp)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        previous = json.loads(previous_path.read_text(encoding="utf-8"))
+        return all(previous[name] == json.loads(json.dumps(payload[name]))
+                   for name in ("catalogue_generation_id", "models"))
+    except (OSError, ValueError, KeyError, TypeError):
         return False
-    if changed:
-        write_json_atomic(state_path, data)
-    return changed
 
 
 def daily_cap(limits: Any) -> tuple[int, int | None]:
@@ -1544,9 +1520,12 @@ class Sweep:
         self.done: dict[tuple[str, str], dict[str, Any]] = {}
         # "error", "timeout" or None (got an answer), one per probe run.
         self.network: list[str | None] = []
+        # (entry, copy of it with the previous results), one per probe run.
+        self.before: list[tuple[dict[str, Any], dict[str, Any]]] = []
         # Kept apart from the routes: a route that leaves the catalogue takes its
         # own counter with it, but its probes still used the provider's allowance.
         self.spent = previous_spend(state_path, self.today)
+        self.spent_before = dict(self.spent)
 
     def offline(self) -> bool:
         """True when every probe run failed without reaching a server.
@@ -1558,6 +1537,17 @@ class Sweep:
             and all(self.network)
             and ("error" in self.network or len(self.network) > 1)
         )
+
+    def undo_probes(self) -> None:
+        """Put back the previous results: probes without a network say nothing.
+
+        Price, privacy and attestation stay as the current catalogue has them.
+        """
+        for entry, before in self.before:
+            entry.clear()
+            entry.update(before)
+            derive_available(entry)
+        self.spent = self.spent_before
 
     def route(self, route: dict[str, Any]) -> dict[str, Any]:
         """The state entry for one catalogue route, probing it when due."""
@@ -1619,6 +1609,7 @@ class Sweep:
             entry.update(carried)
             entry["error"] = result["error"]
             return
+        self.before.append((entry, {**entry, **carried}))
         entry["failures"] = carried["failures"]
         entry["last_probed"] = utc_timestamp()
         entry["probe_day"] = self.today
@@ -1830,30 +1821,35 @@ def run_sweep(argv: list[str]) -> int:
         # Whether the sweep finished, hit its deadline, or was interrupted, no
         # probe child may outlive this process.
         kill_live_children()
-    stamp = {
-        "catalogue_generated_unix": int(catalogue_unix),
-        "catalogue_generation_id": "sha256:" + hashlib.sha256(raw_bytes).hexdigest(),
-    }
-    if sweep.offline():
-        if prune_previous(previous_path, state_path, sweep.done, stamp):
-            print("free-models-probe: no network; previous results kept for routes still listed as free",
-                  file=sys.stderr)
-            return 0
-        print(
-            f"free-models-probe: all {len(sweep.network)} probes failed with network errors; "
-            f"keeping the previous state at {args.previous_state or state_path}",
-            file=sys.stderr,
-        )
-        return 5
+    offline = sweep.offline()
+    if offline:
+        sweep.undo_probes()
+        for model in models:
+            model["best_available_route"] = best_route(model["routes"])
     payload = {
         "schema_version": 2,
         "generated_unix": int(time.time()),
-        **stamp,
+        "catalogue_generated_unix": int(catalogue_unix),
+        "catalogue_generation_id": "sha256:" + hashlib.sha256(raw_bytes).hexdigest(),
         "source_repo": str(source_repo_root()) if (source_repo_root() / ".git").exists() else "",
         "sweep_budget_seconds": float(args.sweep_budget),
         "probe_spend": {"day": sweep.today, "providers": sweep.spent},
         "models": models,
     }
+    if offline:
+        # A new price, training policy or withdrawn attestation does not depend on
+        # this sweep's network, so it is published; otherwise nothing is written.
+        if same_facts(previous_path, payload):
+            print(
+                f"free-models-probe: all {len(sweep.network)} probes failed with network errors; "
+                f"keeping the previous state at {args.previous_state or state_path}",
+                file=sys.stderr,
+            )
+            return 5
+        write_json_atomic(state_path, payload)
+        print("free-models-probe: no network; previous results kept for routes still listed as free",
+              file=sys.stderr)
+        return 0
     write_json_atomic(state_path, payload)
     print(json.dumps(summary_counts(models, len(sweep.network))))
     return 0

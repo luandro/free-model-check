@@ -330,7 +330,10 @@ class InstallTest(unittest.TestCase):
         self.refresh()
         self.assertFalse(call.exists())
         del self.env["FREE_MODELS_ROSTER"]
-        # A roster that cannot be updated is a warning, and an offline sweep leaves it alone.
+        # By hand, without the .env: the setting is unknown, so the roster is left alone.
+        self.run_script(self.state / "free-models-refresh.sh")
+        self.assertFalse(call.exists())
+        # A roster that cannot be updated is a warning, and tried again while offline.
         (self.home / "roster-fails").touch()
         result = self.refresh()
         self.assertEqual(result.returncode, 0, result.output)
@@ -338,7 +341,7 @@ class InstallTest(unittest.TestCase):
         call.unlink()
         (self.home / "offline").touch()
         self.assertEqual(self.refresh().returncode, 0)
-        self.assertFalse(call.exists())
+        self.assertTrue(call.exists())
 
     def test_stale_previous_catalogue_does_not_block_forever(self):
         self.next_catalogue(catalogue([record("a", "kilo"), record("b", "openrouter")]))

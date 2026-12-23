@@ -1,4 +1,3 @@
-import hashlib
 import importlib.util
 import io
 import json
@@ -10,6 +9,9 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
+from test_pick import load
+
+roster = load("free-models-roster")
 spec = importlib.util.spec_from_file_location(
     "free_models_probe", Path(__file__).resolve().parent.parent / "scripts" / "free-models-probe.py"
 )
@@ -124,8 +126,11 @@ class SweepTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.dir = Path(directory.name)
         self.state = self.dir / "state.json"
+        self.generated = int(time.time())
         self.calls = []
         self.result = probe.probe_result("ok", 200, latency_ms=5)
+
+    callable_ids = {"kilo/m:free"}
 
     def fake_probe(self, request, deadline, timeout):
         self.calls.append(request)
@@ -134,10 +139,10 @@ class SweepTest(unittest.TestCase):
     def run_sweep(self, models, unproven=(), extra=()):
         catalogue = self.dir / "free_models.json"
         catalogue.write_text(json.dumps({
-            "summary": {"generated_unix": int(time.time())},
+            "summary": {"generated_unix": self.generated},
             "models": models, "unproven": list(unproven)}))
         with mock.patch.object(probe, "probe_in_child", self.fake_probe), \
-                mock.patch.object(probe, "opencode_models", return_value={"kilo/m:free"}), \
+                mock.patch.object(probe, "opencode_models", return_value=self.callable_ids), \
                 mock.patch("sys.stdout", new_callable=io.StringIO), \
                 mock.patch("sys.stderr", new_callable=io.StringIO):
             return probe.run_sweep(["--catalogue", str(catalogue), "--state", str(self.state),
@@ -149,9 +154,9 @@ class SweepTest(unittest.TestCase):
     def one_route(self):
         return self.models()[0]["routes"][0]
 
-    def rewrite_route(self, **changes):
+    def rewrite_route(self, index=0, **changes):
         data = json.loads(self.state.read_text())
-        data["models"][0]["routes"][0].update(changes)
+        data["models"][index]["routes"][0].update(changes)
         self.state.write_text(json.dumps(data))
 
     def test_rank_by_intelligence_and_separate_unproven_lane(self):
@@ -296,11 +301,32 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(self.run_sweep(left), 0)
         self.assertEqual([[r["provider"] for r in m["routes"]] for m in self.models()], [["kilo"]])
         self.assertEqual(self.one_route()["state"], "ok")
-        # Stamped with the new catalogue, or the roster would refuse to drop the route.
-        state = json.loads(self.state.read_text())
-        digest = hashlib.sha256((self.dir / "free_models.json").read_bytes()).hexdigest()
-        self.assertEqual(state["catalogue_generation_id"], "sha256:" + digest)
         self.assertEqual(self.run_sweep(left), 5)
+
+    def test_offline_sweep_reaches_the_roster(self):
+        # Between two sweeps one route gets a price and another starts to train on prompts.
+        routes = [route("kilo", name, trains_on_prompts=False) for name in ("m:free", "paid:free", "trains:free")]
+        models = [record(str(i), 40 - i, routes=[r]) for i, r in enumerate(routes)]
+        path = self.dir / "roster.json"
+        path.write_text(json.dumps({"roles": {"junior": {"chain_free": []}}}))
+
+        def update():
+            with mock.patch("sys.stderr", new_callable=io.StringIO):
+                self.assertEqual(roster.main(["--roster", str(path), "--state", str(self.state), "--apply"]), 0)
+            return [e["route"] for e in json.loads(path.read_text())["roles"]["junior"]["chain_free"]]
+
+        with mock.patch.object(self, "callable_ids", {"kilo/m:free", "kilo/paid:free", "kilo/trains:free"}):
+            self.run_sweep(models)
+            self.assertEqual(update(), ["kilo/m:free", "kilo/paid:free", "kilo/trains:free"])
+            for i in range(3):
+                self.rewrite_route(i, next_probe_after=0)
+            before = self.models()[0]["routes"][0]
+            routes[2]["trains_on_prompts"] = True
+            self.generated += 1
+            self.result = probe.probe_result("transient", error="dns error", network="error")
+            self.assertEqual(self.run_sweep([models[0], models[2]]), 0)
+            self.assertEqual(self.models()[0]["routes"][0], before)
+            self.assertEqual(update(), ["kilo/m:free"])
 
     def test_spend_is_read_from_a_state_without_the_counter(self):
         models = [record(str(i), 40 - i, routes=[route("openrouter", f"m{i}:free")]) for i in range(14)]

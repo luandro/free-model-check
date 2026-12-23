@@ -138,7 +138,7 @@ entries are left alone. It adds
 no route that may train on prompts unless `--allow-training` is passed.
 
 You do not need to run it: when `~/.software-factory/roster.json` exists, the
-timers update it after every successful probe. Only free routes are ever added.
+timers update it after every probe. Only free routes are ever added.
 `FREE_MODELS_ROSTER` in the repository's `.env` says which ones:
 
 | Value | Effect |

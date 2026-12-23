@@ -479,6 +479,32 @@ PY
     trap - EXIT
 fi
 
+# Update the roster, when there is one. FREE_MODELS_ROSTER in the environment or
+# the .env says what may be added: "private" (the default) only free routes known
+# not to train on prompts, "any" every free route, "off" leaves the roster alone.
+# Without a .env to read (a run by hand) the setting is unknown, so nothing is
+# touched. A failure must not fail the refresh: the next run tries again.
+update_roster() {
+    local mode="${FREE_MODELS_ROSTER:-}"
+    local args=(--apply --roster "$STATE_DIR/roster.json" --state "$STATE_FILE")
+    [ -f "$STATE_DIR/roster.json" ] || return 0
+    if [ -z "$mode" ]; then
+        [ -n "${FREE_MODELS_ENV_FILE:-}" ] || return 0
+        mode="$(dotenv_value "$FREE_MODELS_ENV_FILE" FREE_MODELS_ROSTER)" || return 0
+    fi
+    case "$mode" in
+        off) return 0 ;;
+        ''|private) ;;
+        any) args+=(--allow-training) ;;
+        *)
+            echo "warning: FREE_MODELS_ROSTER must be private, any or off; roster not updated" >&2
+            return 0
+            ;;
+    esac
+    timeout 60 python3 "$STATE_DIR/free-models-roster.py" "${args[@]}" >&2 ||
+        echo "warning: roster not updated; the next run tries again" >&2
+}
+
 # 7. Probe.
 if [ ! -f "$PROBE" ]; then
     echo "probe script not found at $PROBE" >&2
@@ -528,6 +554,8 @@ if [ "$prc" -eq 5 ]; then
     # Offline sweep: the probe wrote nothing. The next tick tries again.
     rm -f "$PROBE_TMP"
     echo "probe found no network; keeping the previous state" >&2
+    # An earlier run may have published a removal that did not reach the roster.
+    update_roster
     exit 0
 fi
 if [ "$prc" -ne 0 ]; then
@@ -590,28 +618,8 @@ else
 fi
 mv "$tmp_manifest" "$MANIFEST"
 
-# 8. Roster, when there is one. FREE_MODELS_ROSTER in the environment or the .env
-# says what may be added: "private" (the default) only free routes known not to
-# train on prompts, "any" every free route, "off" leaves the roster alone. A
-# failure must not fail the refresh: the next run tries again.
-roster_mode="${FREE_MODELS_ROSTER:-}"
-if [ -z "$roster_mode" ] && [ -n "${FREE_MODELS_ENV_FILE:-}" ]; then
-    roster_mode="$(dotenv_value "$FREE_MODELS_ENV_FILE" FREE_MODELS_ROSTER)"
-fi
-roster_args=(--apply --roster "$STATE_DIR/roster.json" --state "$STATE_FILE")
-case "$roster_mode" in
-    off) roster_args=() ;;
-    ''|private) ;;
-    any) roster_args+=(--allow-training) ;;
-    *)
-        echo "warning: FREE_MODELS_ROSTER must be private, any or off; roster not updated" >&2
-        roster_args=()
-        ;;
-esac
-if [ "${#roster_args[@]}" -gt 0 ] && [ -f "$STATE_DIR/roster.json" ]; then
-    timeout 60 python3 "$STATE_DIR/free-models-roster.py" "${roster_args[@]}" >&2 ||
-        echo "warning: roster not updated; the next run tries again" >&2
-fi
+# 8. Roster.
+update_roster
 
 # 9. Success.
 cat_mtime="$(stat -c %Y "$CATALOGUE")"
