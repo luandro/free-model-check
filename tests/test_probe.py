@@ -29,7 +29,7 @@ FACTORY_SAMPLE = Path(__file__).resolve().parent / "fixtures" / "factory_source_
 FACTORY_TOP = {"schema_version": int, "generated_unix": int, "catalogue_generated_unix": int, "models": list}
 FACTORY_MODEL = {"lane": str, "rank": (int, type(None)), "intelligence": (int, float, type(None)),
                  "coding": (int, float, type(None)), "agentic": (int, float, type(None)),
-                 "agent_ready": bool, "routes": list}
+                 "agent_ready": bool, "specialized_source": (str, type(None)), "routes": list}
 FACTORY_ROUTE = {"provider": str, "route_model": str, "state": str, "last_probed": (str, type(None)),
                  "last_ok": (str, type(None)), "verification": (str, type(None))}
 
@@ -207,6 +207,7 @@ class SweepTest(unittest.TestCase):
         sample = json.loads(FACTORY_SAMPLE.read_text())
         self.assert_factory_reads(sample)
         self.assertEqual({m["lane"] for m in sample["models"]}, {"ranked", "unproven"})
+        self.assertEqual({m["specialized_source"] for m in sample["models"]}, {"llm-stats", None})
         unattested = route("groq", "m", verification="quota-free", env_key="GROQ_API_KEY",
                            api_base="https://api.groq.com/openai/v1")
         with mock.patch.dict(os.environ, {"GROQ_API_KEY": "k", "FREE_MODELS_UNBILLED": ""}):
@@ -222,6 +223,16 @@ class SweepTest(unittest.TestCase):
         self.assertEqual((probed["state"], probed["verification"]), ("ok", "zero-priced"))
         self.assertTrue(probed["last_probed"] and probed["last_ok"])
         self.assertIs(refused["attested"], False)
+
+    def test_coding_scores_do_not_order_the_unproven_lane(self):
+        scored = record("zed", None, 90, routes=[route(model="z:free")])
+        scored["quality"]["specialized_source"] = "llm-stats"
+        self.run_sweep([], [scored, record("abc", None, routes=[route(model="a:free")])])
+        self.assertEqual([(m["model"], m["coding"], m["specialized_source"], m["rank"]) for m in self.models()],
+                         [("abc", None, None, None), ("zed", 90, "llm-stats", None)])
+        for purpose in ("coding", "general"):
+            ordered = sorted(self.models()[::-1], key=lambda m: roster.pick.sort_key(m, purpose))
+            self.assertEqual([m["model"] for m in ordered], ["abc", "zed"])
 
     def test_other_verifications_are_never_probed(self):
         self.run_sweep([record("a", 30, routes=[route(verification="free-tier")])])

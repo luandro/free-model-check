@@ -93,8 +93,8 @@ class Run(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def run_main(self, *extra, key=True, stealthmark=False):
-        argv = ["f", "--require-agent-ready", *([] if stealthmark else ["--skip-stealthmark"]), "--skip-llmstats",
+    def run_main(self, *extra, key=True, stealthmark=False, llmstats=False):
+        argv = ["f", "--require-agent-ready", *([] if stealthmark else ["--skip-stealthmark"]), *([] if llmstats else ["--skip-llmstats"]),
                 "--output-prefix", str(self.tmp / "free_models"), "--cache-dir", str(self.tmp / "cache")]
         argv += ["--aa-api-key", FAKE_KEY] if key else []
         out = io.StringIO()
@@ -153,6 +153,22 @@ class Run(unittest.TestCase):
         self.assertEqual(ids(out["unproven"]), [["acme/atlas-9", "atlas-9-free"]])
         self.assertEqual(sorted(ids(out["models"])), [["acme/wren-7"], ["flint-v1.1-free"]])
         self.assertEqual(ids(promoted), [["comet-3-free"]])
+
+    def test_unproven_models_show_llmstats_coding_without_being_ranked(self):
+        self.web.bodies[f.DEFAULT_OPENCODE_URL] = {"data": [
+            zen(m) for m in ("flint-v1.1-free", "atlas-9-free", "ember-2-free")]}
+        rows = [{"model_id": "atlas-9", "name": "Atlas 9", "index_general": 60.0,
+                 "index_code": 41.0, "index_agents": 33.0}]
+        with mock.patch.object(f, "fetch_llmstats", return_value=(rows, None)):
+            out = self.run_main(llmstats=True)
+        quality = {m["free_routes"][0]["route_model"]: m["quality"] for m in out["unproven"]}
+        self.assertEqual(sorted(quality), ["atlas-9-free", "ember-2-free"])
+
+        def shown(name):
+            return [quality[name][k] for k in ("intelligence", "coding", "agentic", "specialized_source")]
+
+        self.assertEqual(shown("atlas-9-free"), [None, 41.0, 33.0, "llm-stats"])
+        self.assertEqual(shown("ember-2-free"), [None, None, None, None])
 
     def test_quota_free_needs_attestation_and_key_names_only(self):
         os.environ.update(GROQ_API_KEY=FAKE_KEY, GEMINI_API_KEY=FAKE_KEY, MYSTERY_API_KEY=FAKE_KEY,

@@ -95,12 +95,13 @@ def load_state(path: Path, now: float) -> dict[str, Any]:
 
 
 def sort_key(model: dict[str, Any], purpose: str) -> tuple[Any, ...]:
-    """Ranked models first, then scores descending; a missing score sorts last."""
+    """Ranked models by score, a missing one last, then the unproven ones by name."""
     order = ("coding", "agentic", "intelligence") if purpose == "coding" else (
         "intelligence", "coding", "agentic")
-    key: list[Any] = [model.get("lane") == "unproven"]
+    unproven = model.get("lane") == "unproven"
+    key: list[Any] = [unproven]
     for name in order:
-        score = number(model.get(name))
+        score = None if unproven else number(model.get(name))
         key.append(math.inf if score is None else -score)
     key.append(str(model.get("model") or ""))
     return tuple(key)

@@ -107,7 +107,7 @@ with backoff on quota and transient errors and within published daily limits.
 
 Juniors are ranked by intelligence, then coding, then agentic. A missing coding
 or agentic score never excludes a model. Free, agent-ready models without a
-score are kept apart in an `unproven` lane with no rank. A probe shows that a
+score are kept apart in an `unproven` lane with no rank, in name order. A probe shows that a
 route answers, not that the model codes well.
 
 ### The software factory
@@ -118,9 +118,13 @@ directly; there is no separate export. It relies on:
 - top level: `schema_version` (2), `generated_unix`, `catalogue_generated_unix`
   and `models[]`;
 - each model: `lane` (`ranked` or `unproven`), `rank`, `intelligence`, `coding`,
-  `agentic`, `agent_ready` and `routes[]`;
+  `agentic`, `agent_ready`, `specialized_source` and `routes[]`;
 - each route: `provider`, `route_model`, `state`, `last_probed`, `last_ok`,
   `verification`, and `attested` when it is `false`.
+
+An `unproven` model has no `rank` or `intelligence`. It carries `coding` and
+`agentic` when llm-stats has them, and `specialized_source` is then
+`llm-stats`; otherwise all three are `null`. These values do not order the lane.
 
 Renaming one of these fields, or changing what it means, needs a new
 `schema_version`. `tests/fixtures/factory_source_v2.json` is the sample that the

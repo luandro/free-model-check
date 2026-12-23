@@ -23,6 +23,7 @@
       "lane": "ranked",
       "score_source": "own",
       "score_inherited_from": null,
+      "specialized_source": "llm-stats",
       "routes": [
         {
           "provider": "aihubmix",
@@ -65,7 +66,7 @@
       "llmstats_id": null,
       "organization": null,
       "coding": null,
-      "agentic": null,
+      "agentic": 10.98,
       "intelligence": null,
       "agent_ready": true,
       "rank": null,
@@ -73,6 +74,7 @@
       "lane": "unproven",
       "score_source": "missing",
       "score_inherited_from": null,
+      "specialized_source": "llm-stats",
       "routes": [
         {
           "provider": "openrouter",
@@ -110,8 +112,8 @@
       "model": "NVIDIA: Nemotron 3.5 Lightning (free)",
       "llmstats_id": null,
       "organization": null,
-      "coding": null,
-      "agentic": null,
+      "coding": 6.85,
+      "agentic": 3.14,
       "intelligence": null,
       "agent_ready": true,
       "rank": null,
@@ -119,6 +121,7 @@
       "lane": "unproven",
       "score_source": "missing",
       "score_inherited_from": null,
+      "specialized_source": "llm-stats",
       "routes": [
         {
           "provider": "openrouter",
@@ -156,8 +159,8 @@
       "model": "Recursive: Flint 1.1 (free)",
       "llmstats_id": null,
       "organization": null,
-      "coding": null,
-      "agentic": null,
+      "coding": 27.52,
+      "agentic": 20.21,
       "intelligence": null,
       "agent_ready": true,
       "rank": null,
@@ -165,6 +168,7 @@
       "lane": "unproven",
       "score_source": "missing",
       "score_inherited_from": null,
+      "specialized_source": "llm-stats",
       "routes": [
         {
           "provider": "kilo",
@@ -228,6 +232,61 @@
       "best_available_route": null
     },
     {
+      "model": "Z.ai: GLM 5.3 (free)",
+      "llmstats_id": null,
+      "organization": null,
+      "coding": 33.8,
+      "agentic": 32.84,
+      "intelligence": null,
+      "agent_ready": true,
+      "rank": null,
+      "rank_basis": "intelligence",
+      "lane": "unproven",
+      "score_source": "missing",
+      "score_inherited_from": null,
+      "specialized_source": "llm-stats",
+      "routes": [
+        {
+          "provider": "openrouter",
+          "route_model": "z-ai/glm-5.3:free",
+          "model_name": "Z.ai: GLM 5.3 (free)",
+          "state": "ok",
+          "available": true,
+          "latency_ms": 410,
+          "http_status": 200,
+          "error": null,
+          "last_probed": "2026-12-23T20:31:22Z",
+          "last_ok": "2026-12-23T20:31:22Z",
+          "next_probe_after": 1798066847,
+          "failures": 0,
+          "probe_day": "2026-12-23",
+          "probes_today": 1,
+          "key_present": true,
+          "invocations": {
+            "opencode": "openrouter/z-ai/glm-5.3:free#max"
+          },
+          "verification": "zero-priced",
+          "trains_on_prompts": null,
+          "context": 1000000,
+          "variant": "max",
+          "client": null,
+          "env_key": "OPENROUTER_API_KEY",
+          "limits": null,
+          "match_method": null,
+          "match_confidence": null
+        }
+      ],
+      "best_available_route": {
+        "provider": "openrouter",
+        "route_model": "z-ai/glm-5.3:free",
+        "last_probed": "2026-12-23T20:31:22Z",
+        "latency_ms": 410,
+        "invocations": {
+          "opencode": "openrouter/z-ai/glm-5.3:free#max"
+        }
+      }
+    },
+    {
       "model": "Z.ai: GLM Latest (free)",
       "llmstats_id": null,
       "organization": null,
@@ -240,6 +299,7 @@
       "lane": "unproven",
       "score_source": "missing",
       "score_inherited_from": null,
+      "specialized_source": null,
       "routes": [
         {
           "provider": "openrouter",

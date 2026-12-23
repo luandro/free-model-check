@@ -3463,6 +3463,7 @@ def build_unproven(
                     "agentic": None,
                     "score_source": "missing",
                     "score_inherited_from": None,
+                    "specialized_source": None,
                     "aa_index_version": None,
                     "reasons_not_selected": ["no score"],
                 },
@@ -5290,6 +5291,8 @@ def run(args: argparse.Namespace) -> int:
         models_dev_rows,
         args,
     )
+    # Shown so a reader can judge them; the lane stays unranked and in name order.
+    specialized_filled += fill_specialized_from_llmstats(unproven, ls_by_route)
 
     summary.update(
         {

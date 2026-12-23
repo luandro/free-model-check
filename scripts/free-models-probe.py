@@ -398,7 +398,8 @@ def select_models(catalogue: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]
         if (value := score(r, "intelligence")) is not None and value >= floor
     ]
     ranked.sort(key=model_sort_key)
-    unproven = sorted(ready("unproven"), key=model_sort_key)
+    # By name: their coding and agentic are shown, not ranked on.
+    unproven = sorted(ready("unproven"), key=lambda r: model_name(r).casefold())
     return [("ranked", r) for r in ranked] + [("unproven", r) for r in unproven]
 
 
@@ -1669,6 +1670,7 @@ def model_entry(
         "lane": lane,
         "score_source": quality.get("score_source"),
         "score_inherited_from": quality.get("score_inherited_from"),
+        "specialized_source": quality.get("specialized_source"),
         "routes": routes,
         "best_available_route": best_route(routes),
     }
