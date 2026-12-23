@@ -1450,12 +1450,14 @@ def previous_spend(state_path: Path, today: str) -> dict[str, int]:
 
 
 def prune_previous(previous_path: Path, state_path: Path,
-                   done: dict[tuple[str, str], dict[str, Any]]) -> bool:
+                   done: dict[tuple[str, str], dict[str, Any]], stamp: dict[str, Any]) -> bool:
     """Copy the previous state without what the current catalogue rules out.
 
     An offline sweep keeps the previous probe results, but only for routes that
     are still listed as free and attested: a new price or a withdrawn attestation
-    does not depend on this sweep's network. True when a state was written.
+    does not depend on this sweep's network. What is left matches the current
+    catalogue, so it carries that catalogue's stamp; otherwise the roster would
+    refuse it and keep a route that now costs money. True when a state was written.
     """
     changed = False
     try:
@@ -1473,7 +1475,8 @@ def prune_previous(previous_path: Path, state_path: Path,
             model["routes"] = kept
             model["best_available_route"] = best_route(kept)
         data["models"] = [model for model in data["models"] if model["routes"]]
-    except (OSError, ValueError, KeyError, TypeError):
+        data.update(stamp)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
     if changed:
         write_json_atomic(state_path, data)
@@ -1827,8 +1830,12 @@ def run_sweep(argv: list[str]) -> int:
         # Whether the sweep finished, hit its deadline, or was interrupted, no
         # probe child may outlive this process.
         kill_live_children()
+    stamp = {
+        "catalogue_generated_unix": int(catalogue_unix),
+        "catalogue_generation_id": "sha256:" + hashlib.sha256(raw_bytes).hexdigest(),
+    }
     if sweep.offline():
-        if prune_previous(previous_path, state_path, sweep.done):
+        if prune_previous(previous_path, state_path, sweep.done, stamp):
             print("free-models-probe: no network; previous results kept for routes still listed as free",
                   file=sys.stderr)
             return 0
@@ -1841,8 +1848,7 @@ def run_sweep(argv: list[str]) -> int:
     payload = {
         "schema_version": 2,
         "generated_unix": int(time.time()),
-        "catalogue_generated_unix": int(catalogue_unix),
-        "catalogue_generation_id": "sha256:" + hashlib.sha256(raw_bytes).hexdigest(),
+        **stamp,
         "source_repo": str(source_repo_root()) if (source_repo_root() / ".git").exists() else "",
         "sweep_budget_seconds": float(args.sweep_budget),
         "probe_spend": {"day": sweep.today, "providers": sweep.spent},

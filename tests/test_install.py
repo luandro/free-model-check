@@ -304,14 +304,17 @@ class InstallTest(unittest.TestCase):
                          str(self.state / "free_models.json"))
         self.assertEqual(call["unbilled"], "groq")
 
-    def test_refresh_updates_the_roster_only_when_asked(self):
+    def test_refresh_updates_the_roster(self):
         self.write(self.repo / "scripts/free-models-roster.py", STUB_ROSTER)
         self.install()
+        self.assertNotIn("roster", self.refresh().output)  # no roster on this machine
+        self.assertFalse((self.home / "roster-call.json").exists())
+        (self.state / "roster.json").write_text("{}")
         call = self.home / "roster-call.json"
         base = ["--apply", "--roster", str(self.state / "roster.json"),
                 "--state", str(self.state / "free_models_junior.json")]
         dotenv = (self.repo / ".env").read_text()
-        for value, expected in ((None, None), ("off", None), ("yes", None),
+        for value, expected in ((None, base), ("off", None), ("yes", None),
                                 ("private", base), ("any", [*base, "--allow-training"])):
             with self.subTest(value):
                 call.unlink(missing_ok=True)

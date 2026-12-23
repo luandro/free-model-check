@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import io
 import json
@@ -295,6 +296,10 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(self.run_sweep(left), 0)
         self.assertEqual([[r["provider"] for r in m["routes"]] for m in self.models()], [["kilo"]])
         self.assertEqual(self.one_route()["state"], "ok")
+        # Stamped with the new catalogue, or the roster would refuse to drop the route.
+        state = json.loads(self.state.read_text())
+        digest = hashlib.sha256((self.dir / "free_models.json").read_bytes()).hexdigest()
+        self.assertEqual(state["catalogue_generation_id"], "sha256:" + digest)
         self.assertEqual(self.run_sweep(left), 5)
 
     def test_spend_is_read_from_a_state_without_the_counter(self):
