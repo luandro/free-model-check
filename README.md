@@ -125,9 +125,9 @@ directly; there is no separate export. It relies on:
 An `unproven` model has no `rank` or `intelligence`. It carries `coding` and
 `agentic` when llm-stats has them, and `specialized_source` is then
 `llm-stats`; otherwise all three are `null`. These values do not order the lane.
-When several llm-stats variants match equally well, the lowest value counts, and
-a variant without one leaves the field `null`. A row without an overall index is
-not used, even if it has a coding index.
+For these models every llm-stats row that matches a route well enough counts, not
+only the best one and also rows without an overall index. The lowest value wins,
+and a matching row without one leaves the field `null`.
 
 Renaming one of these fields, or changing what it means, needs a new
 `schema_version`. `tests/fixtures/factory_source_v2.json` is the sample that the

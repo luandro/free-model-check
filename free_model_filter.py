@@ -2454,18 +2454,22 @@ def fill_specialized_from_llmstats(
     return filled
 
 
-def tied_llmstats(
-    route: FreeRoute, entries: list[dict[str, Any]], min_confidence: float
+def matching_llmstats(
+    route: FreeRoute, rows: list[dict[str, Any]], min_confidence: float
 ) -> list[dict[str, Any]]:
-    """Every entry that matches a route as well as its best one does.
+    """Coding/Agentic of every llm-stats row that matches a route well enough.
 
-    Matching drops reasoning qualifiers, so variants of one model tie and the
-    feed's order would otherwise pick between them.
+    Matching drops reasoning qualifiers and can rate a variant above the model's
+    own row, so the best match is not safe to trust alone. A row without an
+    overall index counts too.
     """
-    best, score, _method = match_llmstats(route, entries, min_confidence)
-    if best is None:
-        return []
-    return [e for e in entries if compare_alias_sets(route.aliases, llmstats_aliases(e))[0] == score]
+    return [
+        {"coding": _as_float(row.get("index_code")), "agentic": _as_float(row.get("index_agents"))}
+        for row in rows
+        if compare_alias_sets(
+            route.aliases, llmstats_aliases({"id": row.get("model_id"), "name": row.get("name")})
+        )[0] >= min_confidence
+    ]
 
 
 def fill_unproven_specialized(
@@ -5203,6 +5207,7 @@ def run(args: argparse.Namespace) -> int:
     # The published composite is the third lane: AA first, StealthMark second, and
     # llm-stats only for what both left unclaimed. It is a different scale, so it
     # never writes into the AA columns and never feeds the intelligence floor.
+    published_rows: list[dict[str, Any]] = []
     published_entries: list[dict[str, Any]] = []
     published_error: str | None = None
     if llmstats_future is not None:
@@ -5331,7 +5336,7 @@ def run(args: argparse.Namespace) -> int:
     specialized_filled += fill_unproven_specialized(
         unproven,
         {
-            _route_key(route): tied_llmstats(route, published_entries, args.llmstats_match_threshold)
+            _route_key(route): matching_llmstats(route, published_rows, args.llmstats_match_threshold)
             for route in routes
         },
     )

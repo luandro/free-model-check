@@ -184,6 +184,28 @@ class Run(unittest.TestCase):
             self.assertEqual([quality[k] for k in ("coding", "agentic", "specialized_source")],
                              [18.0, None, "llm-stats"])
 
+    def assert_unproven_coding(self, rows, coding):
+        self.web.bodies[f.DEFAULT_OPENCODE_URL] = {"data": [zen("wisp-v1.1-free")]}
+        for order in (rows, rows[::-1]):
+            with mock.patch.object(f, "fetch_llmstats", return_value=(order, None)):
+                quality = self.run_main(llmstats=True)["unproven"][0]["quality"]
+            self.assertEqual(quality["coding"], coding)
+
+    def test_a_weaker_llmstats_match_still_counts_for_an_unproven_model(self):
+        # The model's own row matches less well (0.92) than a variant of it (1.0).
+        self.assert_unproven_coding([
+            {"model_id": "wisp-1.1", "name": "Wisp 1.1", "index_general": 40.0, "index_code": 18.0},
+            {"model_id": "wisp-v1.1-thinking", "name": "Wisp v1.1 (Thinking)", "index_general": 60.0,
+             "index_code": 27.5},
+        ], 18.0)
+
+    def test_an_llmstats_row_without_an_overall_index_counts_for_an_unproven_model(self):
+        self.assert_unproven_coding([
+            {"model_id": "wisp-v1.1", "name": "Wisp v1.1", "index_general": None, "index_code": 18.0},
+            {"model_id": "wisp-v1.1-thinking", "name": "Wisp v1.1 (Thinking)", "index_general": 60.0,
+             "index_code": 27.5},
+        ], 18.0)
+
     def test_an_unproven_models_routes_share_the_lowest_score(self):
         keys = [("kilo", "a"), ("opencode", "a-free"), ("zenmux", "unmatched")]
         tied = {keys[0]: [{"coding": 30.0, "agentic": 9.0}], keys[1]: [{"coding": 20.0, "agentic": 12.0}]}
