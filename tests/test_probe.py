@@ -190,6 +190,8 @@ class SweepTest(unittest.TestCase):
             for name, kind in fields.items():
                 self.assertIn(name, item)
                 self.assertIsInstance(item[name], kind, name)
+                if kind is not bool:  # Python counts True as an int; the factory does not
+                    self.assertNotIsInstance(item[name], bool, name)
 
         check(data, FACTORY_TOP)
         self.assertEqual(data["schema_version"], 2)
