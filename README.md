@@ -164,13 +164,13 @@ is read in place. The timers do not inherit your shell, so a key that exists onl
 there is not seen by them: put it in the keyring or in `.env`.
 The timers read `FREE_MODELS_UNBILLED` from `.env` on every run. If you set it in
 the shell when installing, it is stored in the units; rerun `./install.sh --update`
-after changing it.
+after changing it. A `free-models.env` left by an older install is moved to
+`~/.local/state/free-model-check/archive`.
 
 OpenRouter allows 50 free requests a day, shared by all its models, on accounts
 that never bought 10 credits. Probes use at most 12 of them, best-ranked models
 first, so its routes are confirmed as working for only part of the day. If your
-account has the higher limit (1000), raise `rpd` in `model_providers.json`. A `free-models.env` left by an older
-install is moved to `~/.local/state/free-model-check/archive`.
+account has the higher limit (1000), raise `rpd` in `model_providers.json`.
 
 Harness integration is opt-in. With `--harness-integration` the
 `free-models-junior` skill is symlinked into `~/.agents/skills/` and a managed

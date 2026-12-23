@@ -1433,12 +1433,46 @@ def previous_routes(state_path: Path) -> dict[tuple[str, str], dict[str, Any]]:
 def previous_spend(state_path: Path, today: str) -> dict[str, int]:
     """Probes already made today per provider, including routes no longer listed."""
     try:
-        spend = json.loads(state_path.read_text(encoding="utf-8"))["probe_spend"]
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        if "probe_spend" not in data:  # written before the counter existed
+            totals: dict[str, int] = {}
+            for old in (route for model in data["models"] for route in model["routes"]):
+                if old.get("probe_day") == today:
+                    name = str(old["provider"])
+                    totals[name] = totals.get(name, 0) + int(old.get("probes_today") or 0)
+            return totals
+        spend = data["probe_spend"]
         if spend["day"] == today:
             return {str(name): int(count) for name, count in spend["providers"].items()}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     return {}
+
+
+def revoke_in_previous(previous_path: Path, state_path: Path,
+                       done: dict[tuple[str, str], dict[str, Any]]) -> bool:
+    """Copy the previous state with withdrawn attestations applied.
+
+    An offline sweep keeps the previous state, but a withdrawal does not depend
+    on the network and must not be lost with it. True when a state was written.
+    """
+    revoked = {key for key, entry in done.items() if entry.get("attested") is False}
+    try:
+        data = json.loads(previous_path.read_text(encoding="utf-8"))
+        changed = [
+            route for model in data["models"] for route in model["routes"]
+            if (route["provider"], route["route_model"]) in revoked and route.get("attested") is not False
+        ]
+        if not changed:
+            return False
+        for route in changed:
+            route.update(done[(route["provider"], route["route_model"])])
+        for model in data["models"]:
+            model["best_available_route"] = best_route(model["routes"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    write_json_atomic(state_path, data)
+    return True
 
 
 def daily_cap(limits: Any) -> tuple[int, int | None]:
@@ -1789,6 +1823,10 @@ def run_sweep(argv: list[str]) -> int:
         # probe child may outlive this process.
         kill_live_children()
     if sweep.offline():
+        if revoke_in_previous(previous_path, state_path, sweep.done):
+            print("free-models-probe: no network; previous state kept, withdrawn attestations applied",
+                  file=sys.stderr)
+            return 0
         print(
             f"free-models-probe: all {len(sweep.network)} probes failed with network errors; "
             f"keeping the previous state at {args.previous_state or state_path}",

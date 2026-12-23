@@ -265,6 +265,34 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(self.run_sweep(models), 5)
         self.assertEqual(self.state.read_bytes(), before)
 
+    def test_offline_sweep_still_applies_a_withdrawn_attestation(self):
+        groq = route("groq", "m", verification="quota-free", env_key="GROQ_API_KEY",
+                     api_base="https://api.groq.com/openai/v1")
+        models = [record("a", 40, routes=[route()]), record("b", 30, routes=[groq])]
+        with mock.patch.dict(os.environ, {"GROQ_API_KEY": "k", "FREE_MODELS_UNBILLED": "groq"}):
+            self.run_sweep(models)
+        self.rewrite_route(next_probe_after=0)
+        self.assertIsNotNone(self.models()[1]["best_available_route"])
+        self.result = probe.probe_result("transient", error="dns error", network="error")
+        with mock.patch.dict(os.environ, {"GROQ_API_KEY": "k", "FREE_MODELS_UNBILLED": ""}):
+            self.assertEqual(self.run_sweep(models), 0)
+            kept, revoked = self.models()
+            self.assertEqual(kept["routes"][0]["state"], "ok")
+            entry = revoked["routes"][0]
+            self.assertEqual((entry["attested"], entry["available"], entry["last_ok"]), (False, None, None))
+            self.assertIsNone(revoked["best_available_route"])
+            self.assertEqual(self.run_sweep(models), 5)  # nothing new to withdraw
+
+    def test_spend_is_read_from_a_state_without_the_counter(self):
+        models = [record(str(i), 40 - i, routes=[route("openrouter", f"m{i}:free")]) for i in range(14)]
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}):
+            self.run_sweep(models)
+            data = json.loads(self.state.read_text())
+            del data["probe_spend"]
+            self.state.write_text(json.dumps(data))
+            self.run_sweep(models)
+        self.assertEqual(len(self.calls), 12)
+
 
 class HttpProbeTest(unittest.TestCase):
     def test_dns_failure_is_a_network_error(self):
