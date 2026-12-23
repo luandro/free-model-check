@@ -339,9 +339,17 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.output)
         self.assertIn("roster not updated", result.output)
         call.unlink()
+        (self.home / "roster-fails").unlink()
         (self.home / "offline").touch()
-        self.assertEqual(self.refresh().returncode, 0)
+        result = self.refresh()
+        self.assertEqual(result.returncode, 0, result.output)
         self.assertTrue(call.exists())
+        self.assertNotIn("roster not updated", result.output)
+        # An unreadable .env hides the setting.
+        call.unlink()
+        (self.repo / ".env").chmod(0)
+        self.assertIn("roster not updated", self.refresh().output)
+        self.assertFalse(call.exists())
 
     def test_stale_previous_catalogue_does_not_block_forever(self):
         self.next_catalogue(catalogue([record("a", "kilo"), record("b", "openrouter")]))

@@ -147,8 +147,8 @@ timers update it after every probe. Only free routes are ever added.
 | `any` | Every free route, also those that train on prompts or do not say. |
 | `off` | Leave the roster alone. |
 
-With `any`, a manual `--apply` needs `--allow-training` too; without it, the
-entries that may train are removed. The previous roster is kept beside it as
+This setting wins over a manual `--apply`: the next timer run adds or removes
+entries to match it. The previous roster is kept beside it as
 `roster.json.bak-fm-*` each time the file changes.
 
 ### What changed between two catalogues

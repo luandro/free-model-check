@@ -482,14 +482,18 @@ fi
 # Update the roster, when there is one. FREE_MODELS_ROSTER in the environment or
 # the .env says what may be added: "private" (the default) only free routes known
 # not to train on prompts, "any" every free route, "off" leaves the roster alone.
-# Without a .env to read (a run by hand) the setting is unknown, so nothing is
-# touched. A failure must not fail the refresh: the next run tries again.
+# When the .env is not known (a run by hand) or cannot be read, so is the setting,
+# and nothing is touched. A failure must not fail the refresh: the next run tries again.
 update_roster() {
     local mode="${FREE_MODELS_ROSTER:-}"
     local args=(--apply --roster "$STATE_DIR/roster.json" --state "$STATE_FILE")
     [ -f "$STATE_DIR/roster.json" ] || return 0
     if [ -z "$mode" ]; then
         [ -n "${FREE_MODELS_ENV_FILE:-}" ] || return 0
+        if [ -e "$FREE_MODELS_ENV_FILE" ] && [ ! -r "$FREE_MODELS_ENV_FILE" ]; then
+            echo "warning: cannot read $FREE_MODELS_ENV_FILE; roster not updated" >&2
+            return 0
+        fi
         mode="$(dotenv_value "$FREE_MODELS_ENV_FILE" FREE_MODELS_ROSTER)" || return 0
     fi
     case "$mode" in
