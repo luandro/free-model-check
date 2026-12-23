@@ -170,20 +170,6 @@ class Run(unittest.TestCase):
         self.assertEqual(shown("atlas-9-free"), [None, 41.0, 33.0, "llm-stats"])
         self.assertEqual(shown("ember-2-free"), [None, None, None, None])
 
-    def test_tied_llmstats_variants_give_an_unproven_model_the_lowest_score(self):
-        # Matching drops "(Thinking)", so both rows are an exact match for the route.
-        self.web.bodies[f.DEFAULT_OPENCODE_URL] = {"data": [zen("atlas-9-free")]}
-        rows = [
-            {"model_id": "atlas-9-thinking", "name": "Atlas 9 (Thinking)", "index_general": 60.0,
-             "index_code": 27.5, "index_agents": 20.0},
-            {"model_id": "atlas-9", "name": "Atlas 9", "index_general": 40.0, "index_code": 18.0},
-        ]
-        for order in (rows, rows[::-1]):
-            with mock.patch.object(f, "fetch_llmstats", return_value=(order, None)):
-                quality = self.run_main(llmstats=True)["unproven"][0]["quality"]
-            self.assertEqual([quality[k] for k in ("coding", "agentic", "specialized_source")],
-                             [18.0, None, "llm-stats"])
-
     def assert_unproven_coding(self, rows, coding, route="wisp-v1.1-free"):
         self.web.bodies[f.DEFAULT_OPENCODE_URL] = {"data": [zen(route)]}
         for order in (rows, rows[::-1]):
@@ -191,19 +177,17 @@ class Run(unittest.TestCase):
                 quality = self.run_main(llmstats=True)["unproven"][0]["quality"]
             self.assertEqual(quality["coding"], coding)
 
-    def test_a_weaker_llmstats_match_still_counts_for_an_unproven_model(self):
-        # The model's own row matches less well (0.92) than a variant of it (1.0).
-        self.assert_unproven_coding([
-            {"model_id": "wisp-1.1", "name": "Wisp 1.1", "index_general": 40.0, "index_code": 18.0},
-            {"model_id": "wisp-v1.1-thinking", "name": "Wisp v1.1 (Thinking)", "index_general": 60.0,
-             "index_code": 27.5},
-        ], 18.0)
+    def test_a_bracketed_variant_row_does_not_count_for_an_unproven_model(self):
+        plain = {"model_id": "wisp-1.1", "name": "Wisp 1.1", "index_general": 40.0, "index_code": 18.0}
+        variant = {"model_id": "wisp-v1.1-thinking", "name": "Wisp v1.1 (Thinking)", "index_general": 60.0,
+                   "index_code": 12.0}
+        self.assert_unproven_coding([plain, variant], 18.0)
+        self.assert_unproven_coding([variant], None)
 
     def test_an_llmstats_row_without_an_overall_index_counts_for_an_unproven_model(self):
         self.assert_unproven_coding([
             {"model_id": "wisp-v1.1", "name": "Wisp v1.1", "index_general": None, "index_code": 18.0},
-            {"model_id": "wisp-v1.1-thinking", "name": "Wisp v1.1 (Thinking)", "index_general": 60.0,
-             "index_code": 27.5},
+            {"model_id": "wisp-1.1", "name": "Wisp 1.1", "index_general": 60.0, "index_code": 27.5},
         ], 18.0)
 
     def test_v1_1_and_1_1_are_the_same_version(self):
@@ -215,10 +199,14 @@ class Run(unittest.TestCase):
             ("gemini-3.5-flash-exp-free", (("gemini-3.5-flash-cyber", 25.36), ("gemini-3.5-flash", 24.62))),
             ("phi-4-preview-free", (("hy4-preview", 32.07), ("phi-4", 3.18))),
             ("nemotron-3-nano-omni-30b-a3b-reasoning-free", (("nemotron-3-nano-30b-a3b", 12.0),)),
+            ("ministral-3-free", (("ministral-14b", 11.09, "Ministral 3 (14B Reasoning 2512)"),)),
+            ("command-r-free", (("command-r-plus", 20.0, "Command R+"),)),
+            ("wisp-1.1-free", (("wisp-11", 30.0),)),
         ):
             with self.subTest(route):
                 self.assert_unproven_coding(
-                    [{"model_id": i, "name": i, "index_general": 30.0, "index_code": c} for i, c in rows],
+                    [{"model_id": i, "name": (name or [i])[0], "index_general": 30.0, "index_code": c}
+                     for i, c, *name in rows],
                     None, route)
 
     def test_a_providers_base_model_alias_is_not_one_of_the_routes_names(self):
@@ -227,14 +215,23 @@ class Run(unittest.TestCase):
             api_base=None, aliases=["qwen3.6-plus-preview", "qwen3.6-plus"], raw_index=0, source="aihubmix")
         self.assertEqual(f.matching_llmstats(route, [{"model_id": "qwen3.6-plus", "index_code": 24.22}]), [])
 
+    def test_coding_is_part_of_the_name_except_on_aihubmix(self):
+        rows = [{"model_id": "glm-5.3", "name": "GLM-5.3", "index_code": 33.8}]
+        for provider, count in (("aihubmix", 1), ("zenmux", 0)):
+            route = f.FreeRoute(
+                provider=provider, route_model="coding-glm-5.3-free", model_name="Coding GLM 5.3",
+                api_base=None, aliases=[], raw_index=0, source=provider)
+            self.assertEqual(len(f.matching_llmstats(route, rows)), count, provider)
+
     def test_an_unproven_models_routes_share_the_lowest_score(self):
         keys = [("kilo", "a"), ("opencode", "a-free"), ("zenmux", "unmatched")]
         tied = {keys[0]: [{"coding": 30.0, "agentic": 9.0}], keys[1]: [{"coding": 20.0, "agentic": 12.0}]}
-        for order in (keys, keys[::-1]):
-            record = {"quality": {}, "free_routes": [{"provider": p, "route_model": m} for p, m in order]}
-            self.assertEqual(f.fill_unproven_specialized([record], tied), 1)
-            self.assertEqual(record["quality"],
-                             {"coding": 20.0, "agentic": 9.0, "specialized_source": "llm-stats"})
+        lowest = {"coding": 20.0, "agentic": 9.0, "specialized_source": "llm-stats"}
+        # A route without a row of its own leaves the whole record unmeasured.
+        for chosen, quality in ((keys[:2], lowest), (keys[1::-1], lowest), (keys, {}), (keys[::-1], {})):
+            record = {"quality": {}, "free_routes": [{"provider": p, "route_model": m} for p, m in chosen]}
+            self.assertEqual(f.fill_unproven_specialized([record], tied), bool(quality))
+            self.assertEqual(record["quality"], quality)
 
     def test_quota_free_needs_attestation_and_key_names_only(self):
         os.environ.update(GROQ_API_KEY=FAKE_KEY, GEMINI_API_KEY=FAKE_KEY, MYSTERY_API_KEY=FAKE_KEY,

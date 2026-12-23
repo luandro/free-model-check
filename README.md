@@ -127,9 +127,11 @@ An `unproven` model has no `rank` or `intelligence`. It carries `coding` and
 `llm-stats`; otherwise all three are `null`. These values do not order the lane.
 For these models there is no fuzzy matching. An llm-stats row counts only when one
 of its names equals the route's id or display name, ignoring the vendor, the free
-marker, a bracketed reasoning qualifier and the `v` of `v1.1`. Any other added
-word, size, date or suffix leaves the fields `null`. Among equal rows, also those
-without an overall index, the lowest value wins, and one without it gives `null`.
+marker, punctuation and the `v` of `v1.1`; `+`, the dot between digits and
+bracketed words count. On AIHubMix a leading `coding-` is ignored too, as it is
+AIHubMix's own route name. Among equal rows, also those without an overall index,
+the lowest value wins. The fields are `null` when one of those rows lacks the
+value or any route of the model has no equal row.
 
 Renaming one of these fields, or changing what it means, needs a new
 `schema_version`. `tests/fixtures/factory_source_v2.json` is the sample that the

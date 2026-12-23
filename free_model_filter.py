@@ -2454,9 +2454,23 @@ def fill_specialized_from_llmstats(
     return filled
 
 
-def exact_names(aliases: list[str]) -> set[str]:
-    """Normalised names, with a dotted "v1.1" read as "1.1" and nothing more."""
-    return {normalize_text(re.sub(r"(?<![a-z0-9])v(?=\d+\.\d)", "", a, flags=re.I)) for a in aliases}
+def exact_names(*values: str) -> set[str]:
+    """The names a model goes by, for equality only.
+
+    Stricter than normalize_text: brackets keep their words, sizes and dates,
+    "+" reads as "plus" and the dot between digits stays. A dotted "v1.1" reads
+    as "1.1".
+    """
+    names = set()
+    for value in values:
+        # One value at a time: alias_variants deduplicates by the looser rule.
+        for alias in alias_variants(value):
+            s = unicodedata.normalize("NFKD", alias).encode("ascii", "ignore").decode("ascii").lower()
+            s = re.sub(r"\(free\)|:free\b|\blatest\b", " ", s)
+            s = re.sub(r"(?<![a-z0-9])free(?![a-z0-9])", " ", s)
+            s = re.sub(r"(?<![a-z0-9])v(?=\d+\.\d)", "", s).replace("+", "plus")
+            names.add(re.sub(r"[^a-z0-9.]|(?<!\d)\.|\.(?!\d)", "", s))
+    return names - {""}
 
 
 def matching_llmstats(route: FreeRoute, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2468,11 +2482,15 @@ def matching_llmstats(route: FreeRoute, rows: list[dict[str, Any]]) -> list[dict
     """
     # Not route.aliases: a provider can add its base model there, so that
     # "qwen3.6-plus-preview" would take the score of "qwen3.6-plus".
-    names = exact_names(alias_variants(route.route_model, route.model_name))
+    own = [route.route_model, route.model_name]
+    if route.provider == "aihubmix":
+        # "coding-glm-4.7" is AIHubMix's own route name for glm-4.7.
+        own += [re.sub(r"^coding[-_ ]+", "", clean_text(v), flags=re.I) for v in own]
+    names = exact_names(*own)
     return [
         {"coding": _as_float(row.get("index_code")), "agentic": _as_float(row.get("index_agents"))}
         for row in rows
-        if names & exact_names(llmstats_aliases({"id": row.get("model_id"), "name": row.get("name")}))
+        if names & exact_names(row.get("model_id"), row.get("name"))
     ]
 
 
@@ -2483,12 +2501,15 @@ def fill_unproven_specialized(
     """Give unproven records the lowest Coding/Agentic their llm-stats matches allow.
 
     The factory decides who may build from these, so any doubt about which entry
-    is the model counts against it: one match without a value leaves it empty.
+    is the model counts against it: one match without a value leaves it empty, and
+    so does one route without a match, which may be grouped here by a provider's
+    base-model alias only.
     """
     filled = 0
     for record in records:
         quality = record["quality"]
-        tied = [e for route in record["free_routes"] for e in tied_by_route.get(_route_key(route), [])]
+        matches = [tied_by_route.get(_route_key(route), []) for route in record["free_routes"]]
+        tied = [e for found in matches for e in found] if all(matches) else []
         for field in ("coding", "agentic"):
             values = [e.get(field) for e in tied]
             if values and all(isinstance(v, (int, float)) for v in values):
