@@ -93,6 +93,8 @@ def propose(roster: dict[str, Any], state: dict[str, Any], now: float,
 
     # Every opencode route in the state, keyed by id without #variant, in rank order.
     routes: dict[str, tuple[int, dict[str, Any], dict[str, Any]]] = {}
+    # The same by provider/route_model, which stays when opencode is unavailable.
+    by_route: dict[str, tuple[int, dict[str, Any], dict[str, Any]]] = {}
     ordered = sorted(state["models"], key=lambda m: pick.sort_key(m, "general"))
     for position, model in enumerate(ordered):
         for route in model["routes"]:
@@ -100,6 +102,10 @@ def propose(roster: dict[str, Any], state: dict[str, Any], now: float,
             # A route that lost its invocation is still the same route.
             key = pick.base_id(model_id or f"{route.get('provider')}/{route.get('route_model')}")
             routes.setdefault(key, (position, model, route))
+            by_route.setdefault(f"{route.get('provider')}/{route.get('route_model')}", (position, model, route))
+
+    def find(entry: dict[str, Any]) -> tuple[int, dict[str, Any], dict[str, Any]] | None:
+        return routes.get(pick.base_id(str(entry.get("model", "")))) or by_route.get(str(entry.get("route")))
 
     hand, dead = hand_models(junior)
 
@@ -108,14 +114,17 @@ def propose(roster: dict[str, Any], state: dict[str, Any], now: float,
         if not is_managed(original):
             continue
         entry = dict(original)
-        key = pick.base_id(str(entry.get("model", "")))
+        found = find(entry)
         # Checked before the hold below: cost and privacy outrank an edited status.
         # A route that got a price simply leaves the free catalogue, so a missing
         # one can no longer be assumed free. It is added back if it returns.
-        if key not in routes:
+        if found is None:
             notes.append(f"removing {entry['id']}: no longer listed as free")
             continue
-        _position, _model, route = routes[key]
+        _position, _model, route = found
+        if route.get("attested") is False:
+            notes.append(f"removing {entry['id']}: its key could be billed (FREE_MODELS_UNBILLED)")
+            continue
         if route.get("trains_on_prompts") is not False and not allow_training:
             notes.append(f"removing {entry['id']}: may train on prompts")
             continue
@@ -172,6 +181,7 @@ def propose(roster: dict[str, Any], state: dict[str, Any], now: float,
             "id": entry_id,
             "cli": "opencode",
             "model": model_id,
+            "route": f"{route.get('provider')}/{route.get('route_model')}",
             "tier": "free",
             "status": ok_status,
             "managed_by": MANAGER,
@@ -183,7 +193,7 @@ def propose(roster: dict[str, Any], state: dict[str, Any], now: float,
                      "(--allow-training to include)")
 
     def rank(entry: dict[str, Any]) -> int:
-        found = routes.get(pick.base_id(str(entry.get("model", ""))))
+        found = find(entry)
         return found[0] if found else len(ordered)
 
     managed.sort(key=rank)

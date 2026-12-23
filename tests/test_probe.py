@@ -201,6 +201,11 @@ class SweepTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}):
             self.run_sweep(models)
         self.assertEqual(len(self.calls), 12)  # a quarter of 50 a day, shared by all models
+        # The allowance stays used after its routes leave the catalogue.
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}):
+            self.run_sweep([record("k", 30, routes=[route()])])
+            self.run_sweep(models)
+        self.assertEqual(len(self.calls), 13)
 
     def test_quota_free_needs_attestation_at_probe_time(self):
         groq = route("groq", "m", verification="quota-free", env_key="GROQ_API_KEY",
@@ -214,12 +219,16 @@ class SweepTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {**env, "FREE_MODELS_UNBILLED": "gemini, groq"}):
             self.run_sweep(models)
         self.assertEqual(len(self.calls), 1)
+        with mock.patch.dict(os.environ, env):
+            self.run_sweep(models)
+        entry = self.one_route()
+        self.assertEqual((entry["attested"], entry["last_ok"], entry["available"]), (False, None, None))
 
-    def test_managed_state_is_written_only_under_the_lock(self):
+    def test_managed_state_is_never_written_directly(self):
         self.state = self.dir / "free_models_junior.json"
         (self.dir / "installed-manifest").touch()
         models = [record("a", 30, routes=[route()])]
-        with mock.patch.dict(os.environ, {"_FREE_MODELS_LOCKED": "0"}):
+        with mock.patch.dict(os.environ, {"_FREE_MODELS_LOCKED": "1"}):
             self.assertEqual(self.run_sweep(models), 2)
         self.assertFalse(self.state.exists())
 

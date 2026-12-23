@@ -87,7 +87,7 @@ The refresh runs every 4 hours because the probe refuses to run against a
 catalogue older than 6 hours, which leaves two hours of head-room. A refresh that
 comes back empty, or that loses routes because a source failed, is rejected and
 the previous catalogue is kept (a partial one is accepted once the previous one
-is over 24 hours old).
+is over 5 hours old, because nothing uses a catalogue older than 6).
 
 Only `zero-priced` and `quota-free` routes are probed, over HTTPS with the
 route's own key (Kilo anonymously), or through the OpenCode CLI
@@ -162,8 +162,14 @@ environment, then the desktop keyring (`secret-tool`, service
 `agent-harnesses`, username = variable name), then the checkout's `.env`, which
 is read in place. The timers do not inherit your shell, so a key that exists only
 there is not seen by them: put it in the keyring or in `.env`.
-`FREE_MODELS_UNBILLED` is taken from the install environment or `.env`; rerun
-`./install.sh --update` after changing it. A `free-models.env` left by an older
+The timers read `FREE_MODELS_UNBILLED` from `.env` on every run. If you set it in
+the shell when installing, it is stored in the units; rerun `./install.sh --update`
+after changing it.
+
+OpenRouter allows 50 free requests a day, shared by all its models, on accounts
+that never bought 10 credits. Probes use at most 12 of them, best-ranked models
+first, so its routes are confirmed as working for only part of the day. If your
+account has the higher limit (1000), raise `rpd` in `model_providers.json`. A `free-models.env` left by an older
 install is moved to `~/.local/state/free-model-check/archive`.
 
 Harness integration is opt-in. With `--harness-integration` the

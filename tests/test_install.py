@@ -160,11 +160,17 @@ class InstallTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("systemd-analyze"), "needs systemd-analyze")
     def test_systemd_accepts_the_units(self):
         self.install()
-        result = subprocess.run(
-            [shutil.which("systemd-analyze"), "--user", "verify", *map(str, self.units.iterdir())],
-            capture_output=True, text=True, timeout=60)
-        for problem in ("fatal error", "bad unit file", "not absolute", "Unknown key"):
-            self.assertNotIn(problem, result.stderr)
+        good = self.home / "good.service"
+        good.write_text("[Service]\nType=oneshot\nExecStart=/bin/true\n")
+
+        def verify(*units):
+            return subprocess.run([shutil.which("systemd-analyze"), "--user", "verify", *map(str, units)],
+                                  capture_output=True, text=True, timeout=60)
+
+        if verify(good).returncode != 0:
+            self.skipTest("systemd-analyze verify does not work here")
+        result = verify(*self.units.iterdir())
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_inactive_timers_fail_the_install(self):
         self.write(self.bin / "systemctl", "#!/bin/sh\nexit 1\n")
@@ -174,9 +180,36 @@ class InstallTest(unittest.TestCase):
     def test_failed_update_leaves_a_working_install(self):
         self.install()
         before = (self.state / "installed-manifest").read_text()
+        self.agents.unlink()
+        result = self.run_script(self.repo / "install.sh", "--update", "--harness-integration")
+        self.assertNotEqual(result.returncode, 0)
         del self.env["AA_API_KEY"]
         self.assertNotEqual(self.run_script(self.repo / "install.sh", "--update").returncode, 0)
         self.assertEqual((self.state / "installed-manifest").read_text(), before)
+
+    def test_attestation_from_dotenv_is_not_frozen_into_the_units(self):
+        with open(self.repo / ".env", "a") as handle:
+            handle.write("FREE_MODELS_UNBILLED=groq\n")
+        self.install()
+        self.assertNotIn("UNBILLED", (self.units / "free-models-probe.service").read_text())
+
+    def test_update_does_not_publish_a_partial_catalogue(self):
+        self.next_catalogue(catalogue([record("a", "kilo"), record("b", "openrouter")]))
+        self.install()
+        path = self.state / "free_models.json"
+        # Make the owned catalogue unrecorded-as-fresh so --update rebuilds it.
+        manifest = self.state / "installed-manifest"
+        data = json.loads(path.read_text())
+        data["summary"]["generated_unix"] = int(time.time()) + 600
+        path.write_text(json.dumps(data))
+        digest = subprocess.run(["sha256sum", str(path)], capture_output=True, text=True).stdout.split()[0]
+        manifest.write_text("\n".join(
+            f"{path} sha256:{digest}" if line.startswith(f"{path} sha256:") else line
+            for line in manifest.read_text().splitlines()) + "\n")
+        self.next_catalogue(catalogue([record("b", "openrouter")], source_errors=["kilo: down"]))
+        result = self.install("--update")
+        self.assertIn("failed sources: kilo", result.output)
+        self.assertEqual(self.published(), ["a", "b"])
 
     def test_uninstall_keeps_user_backups(self):
         self.install()

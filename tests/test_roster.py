@@ -148,6 +148,21 @@ class RosterTest(unittest.TestCase):
                     self.assertIn("no longer listed as free", self.run_roster("--apply")[2])
                     self.assertEqual([e["id"] for e in self.chain()], ["owner"])
 
+    def test_withdrawn_attestation_removes_the_entry_even_when_held(self):
+        self.state(route("x/new"))
+        self.run_roster("--apply")
+        self.edit_managed(status=f"rate limited {today()}")
+        self.state(route("x/new", available=None, state="unprobed", attested=False))
+        self.assertIn("could be billed", self.run_roster("--apply")[2])
+        self.assertEqual(self.managed(), [])
+
+    def test_entry_survives_when_opencode_cannot_name_its_route(self):
+        self.state(route("google/x", provider="gemini", route_model="x"))
+        self.run_roster("--apply")
+        self.state(route("google/x", provider="gemini", route_model="x", invocations={}))
+        self.run_roster("--apply")
+        self.assertEqual([e["model"] for e in self.managed()], ["google/x"])
+
     def test_agent_edited_status_is_held(self):
         self.state(route("x/new"))
         self.run_roster("--apply")

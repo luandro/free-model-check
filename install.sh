@@ -643,6 +643,7 @@ preflight_paths=(
     "$HOME/.config/systemd/user/free-models-probe.service"
     "$HOME/.config/systemd/user/free-models-probe.timer"
 )
+[[ -f "$REPO_ROOT/scripts/free-models-gate.py" ]] || die "scripts/free-models-gate.py is missing"
 for module in "${OPTIONAL_MODULES[@]}"; do
     [[ -f "$REPO_ROOT/$module" ]] && preflight_paths+=("$STATE_DIR/${module##*/}")
 done
@@ -746,12 +747,26 @@ for path in "${preflight_paths[@]}"; do
     fi
 done
 
+AGENTS_MD_PATH="$HOME/Dev/agent-harnesses/instructions/AGENTS.md"
+if [[ -L "$HOME/.claude/CLAUDE.md" ]]; then
+    resolved="$(readlink -f "$HOME/.claude/CLAUDE.md" || true)"
+    [[ -n "$resolved" ]] && AGENTS_MD_PATH="$resolved"
+fi
+[[ -e "$AGENTS_MD_PATH" ]] || {
+    if [[ $HARNESS_INTEGRATION -eq 1 ]]; then
+        die "AGENTS.md not found at $AGENTS_MD_PATH"
+    fi
+    # With harness integration disabled the file is never touched, so its
+    # absence must not block installing the scripts, units, and bootstrap.
+}
+
 # Step 5: Credentials. Checked before anything changes, so a missing
 # key cannot break a working install. Nothing is written: keys are resolved now for the
 # bootstrap, and again by the wrapper on every run.
 # /dev/null: following it makes shellcheck read its "return when sourced" as ours.
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/free-models-refresh.sh"
+shell_unbilled="${FREE_MODELS_UNBILLED:-}"
 load_keys "$REPO_ROOT/model_providers.json" "$REPO_ROOT/.env"
 printf 'Keys found: %s\n' "${KEYS_FOUND[*]:-none}"
 for found in "${KEYS_FOUND[@]}"; do
@@ -762,11 +777,12 @@ done
 [[ -n "${AA_API_KEY:-}" ]] || die "AA_API_KEY not found in the environment, the keyring or $REPO_ROOT/.env"
 export OPENCODE_BIN
 # A provider list, not a secret, so it may go in the units for the timers. The
-# character check keeps it from adding lines to a unit file.
+# character check keeps it from adding lines to a unit file. Only a value from this
+# shell: the timers read .env themselves, so removing it there takes effect at once.
 UNBILLED_LINE=""
-if [[ -n "${FREE_MODELS_UNBILLED:-}" ]]; then
-    [[ "$FREE_MODELS_UNBILLED" =~ ^[A-Za-z0-9_,\ -]+$ ]] || die "FREE_MODELS_UNBILLED must be a list of provider ids"
-    UNBILLED_LINE="Environment=\"FREE_MODELS_UNBILLED=$FREE_MODELS_UNBILLED\""
+if [[ -n "$shell_unbilled" ]]; then
+    [[ "$shell_unbilled" =~ ^[A-Za-z0-9_,\ -]+$ ]] || die "FREE_MODELS_UNBILLED must be a list of provider ids"
+    UNBILLED_LINE="Environment=\"FREE_MODELS_UNBILLED=$shell_unbilled\""
 fi
 
 # Clear [complete] immediately after preflight, before any script,
@@ -783,19 +799,6 @@ if [[ -f "$MANIFEST" ]] && grep -qxF '[complete]' "$MANIFEST"; then
         !skip { print }
     ' "$MANIFEST" >"$tmp_manifest" && mv "$tmp_manifest" "$MANIFEST"
 fi
-
-AGENTS_MD_PATH="$HOME/Dev/agent-harnesses/instructions/AGENTS.md"
-if [[ -L "$HOME/.claude/CLAUDE.md" ]]; then
-    resolved="$(readlink -f "$HOME/.claude/CLAUDE.md" || true)"
-    [[ -n "$resolved" ]] && AGENTS_MD_PATH="$resolved"
-fi
-[[ -e "$AGENTS_MD_PATH" ]] || {
-    if [[ $HARNESS_INTEGRATION -eq 1 ]]; then
-        die "AGENTS.md not found at $AGENTS_MD_PATH"
-    fi
-    # With harness integration disabled the file is never touched, so its
-    # absence must not block installing the scripts, units, and bootstrap.
-}
 
 archive_old_env
 
@@ -1243,8 +1246,13 @@ if isinstance(generated, bool) or not isinstance(generated, (int, float)):
 if not isinstance(data.get("models"), list):
     raise SystemExit("models missing or not a list")
 PY
-    # Publish regular files only, recording each one.
-    publish_catalogue
+    # Same rule as the scheduled refresh. When it says no, the existing catalogue
+    # stays and the timers try again.
+    if python3 "$STATE_DIR/free-models-gate.py" --max-hold-hours 5 \
+        "$STATE_DIR/free_models.json" "$STAGE/free_models.json"; then
+        # Publish regular files only, recording each one.
+        publish_catalogue
+    fi
 fi
 # The probe writes the state file directly. Claim it only when this bootstrap
 # created it, so a pre-existing state file is never adopted for deletion.
@@ -1318,7 +1326,10 @@ timers_ok=1
 # Also the only check of the unit files themselves: a unit systemd rejects would
 # otherwise look like a missing user bus.
 systemd-analyze --user verify "$UNIT_DIR"/free-models-{refresh,probe}.{service,timer} >&2 || timers_ok=0
-systemctl --user daemon-reload || printf 'WARNING: systemctl --user daemon-reload failed\n' >&2
+systemctl --user daemon-reload || {
+    timers_ok=0
+    printf 'WARNING: systemctl --user daemon-reload failed\n' >&2
+}
 if ! systemctl --user enable --now free-models-refresh.timer free-models-probe.timer; then
     # A sandbox or a host without a reachable user bus lands here. The units are
     # written and the manifest is accurate, so finish, then exit 3.

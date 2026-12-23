@@ -1430,6 +1430,17 @@ def previous_routes(state_path: Path) -> dict[tuple[str, str], dict[str, Any]]:
         return {}
 
 
+def previous_spend(state_path: Path, today: str) -> dict[str, int]:
+    """Probes already made today per provider, including routes no longer listed."""
+    try:
+        spend = json.loads(state_path.read_text(encoding="utf-8"))["probe_spend"]
+        if spend["day"] == today:
+            return {str(name): int(count) for name, count in spend["providers"].items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {}
+
+
 def daily_cap(limits: Any) -> tuple[int, int | None]:
     """(per-route cap, provider-wide cap or None) for probes per UTC day.
 
@@ -1478,7 +1489,7 @@ class Sweep:
     def __init__(self, previous: dict[tuple[str, str], dict[str, Any]],
                  credentials: dict[str, str], credentials_unix: float, deadline: float,
                  request_timeout: float, verbose: bool,
-                 callable_ids: set[str] | None) -> None:
+                 callable_ids: set[str] | None, state_path: Path) -> None:
         self.previous = previous
         self.credentials = credentials
         self.credentials_unix = credentials_unix
@@ -1491,10 +1502,9 @@ class Sweep:
         self.done: dict[tuple[str, str], dict[str, Any]] = {}
         # "error", "timeout" or None (got an answer), one per probe run.
         self.network: list[str | None] = []
-        self.spent: dict[str, int] = {}
-        for (provider, _model), old in previous.items():
-            if old.get("probe_day") == self.today:
-                self.spent[provider] = self.spent.get(provider, 0) + int(old.get("probes_today") or 0)
+        # Kept apart from the routes: a route that leaves the catalogue takes its
+        # own counter with it, but its probes still used the provider's allowance.
+        self.spent = previous_spend(state_path, self.today)
 
     def offline(self) -> bool:
         """True when every probe run failed without reaching a server.
@@ -1534,6 +1544,8 @@ class Sweep:
         # Checked again here: the catalogue may predate a withdrawn attestation.
         attested = re.split(r"[,\s]+", self.credentials.get("FREE_MODELS_UNBILLED", "").lower())
         if verification == "quota-free" and entry["provider"].lower() not in attested:
+            entry["attested"] = False
+            entry["last_ok"] = None
             entry["error"] = "skipped: the key could be billed; provider not in FREE_MODELS_UNBILLED"
             return
         request, immediate = plan_probe(route, self.credentials, self.request_timeout, self.providers)
@@ -1727,11 +1739,11 @@ def run_sweep(argv: list[str]) -> int:
     state_path = Path(os.path.expanduser(args.state))
     env_path = Path(os.path.expanduser(args.env_file))
     repo_env = source_repo_root() / ".env"
-    # The wrapper holds the lock and records the file's hash; writing here without
-    # it would race the timer and make every later run refuse the state file.
+    # The wrapper probes into a temp file, then publishes under its lock and
+    # records the hash. Writing the managed file itself would race the timer and
+    # make every later run refuse it.
     if ((state_path.parent / "installed-manifest").exists()
-            and state_path.name == "free_models_junior.json"
-            and os.environ.get("_FREE_MODELS_LOCKED") != "1"):
+            and state_path.name == "free_models_junior.json"):
         print(f"free-models-probe: {state_path} is managed by the timers; "
               "run free-models-refresh.sh --skip-filter instead", file=sys.stderr)
         return 2
@@ -1753,11 +1765,12 @@ def run_sweep(argv: list[str]) -> int:
             credentials_unix = max(credentials_unix, path.stat().st_mtime)
         except OSError:
             pass
+    previous_path = Path(os.path.expanduser(args.previous_state or args.state))
     sweep = Sweep(
-        previous_routes(Path(os.path.expanduser(args.previous_state or args.state))),
+        previous_routes(previous_path),
         credentials, credentials_unix,
         started + float(args.sweep_budget), float(args.request_timeout),
-        bool(args.verbose), opencode_models(credentials),
+        bool(args.verbose), opencode_models(credentials), previous_path,
     )
     models: list[dict[str, Any]] = []
     try:
@@ -1789,6 +1802,7 @@ def run_sweep(argv: list[str]) -> int:
         "catalogue_generation_id": "sha256:" + hashlib.sha256(raw_bytes).hexdigest(),
         "source_repo": str(source_repo_root()) if (source_repo_root() / ".git").exists() else "",
         "sweep_budget_seconds": float(args.sweep_budget),
+        "probe_spend": {"day": sweep.today, "providers": sweep.spent},
         "models": models,
     }
     write_json_atomic(state_path, payload)

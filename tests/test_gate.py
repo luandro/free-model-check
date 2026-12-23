@@ -25,6 +25,11 @@ class GateTest(unittest.TestCase):
         self.assertIn("openrouter", self.reason(catalogue("kilo", "openrouter"), new))
         self.assertIsNone(self.reason(catalogue("kilo", "openrouter", age=90_000), new))
 
+    def test_local_hold_ends_before_the_catalogue_expires(self):
+        old, new = catalogue("kilo", "f24", age=5 * 3600 + 60), catalogue("kilo", errors=["f24: x"])
+        self.assertIsNone(gate.rejection(old, new, NOW, False, 5 * 3600))
+        self.assertTrue(gate.rejection(old, new, NOW, False))
+
     def test_new_models_do_not_hide_a_lost_source(self):
         new = catalogue("kilo", "kilo", "kilo", errors=["openrouter: HTTP 503"])
         self.assertIn("openrouter", self.reason(catalogue("kilo", "openrouter"), new))

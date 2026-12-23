@@ -382,9 +382,9 @@ PY
 
     # Keep the previous catalogue when the new one is empty, or smaller because a
     # feed failed. The second case is accepted once the previous catalogue is over
-    # 24 hours old, so a feed that stays dead cannot freeze the pipeline.
+    # 5 hours old (the probe refuses it at 6), so a feed that stays dead cannot freeze the pipeline.
     grc=0
-    python3 "$STATE_DIR/free-models-gate.py" "$CATALOGUE" "$STAGE/free_models.json" || grc=$?
+    python3 "$STATE_DIR/free-models-gate.py" --max-hold-hours 5 "$CATALOGUE" "$STAGE/free_models.json" || grc=$?
     if [ "$grc" -ne 0 ]; then
         echo "rejecting the new catalogue; keeping previous catalogue" >&2
         exit 80

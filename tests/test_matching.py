@@ -51,6 +51,7 @@ class VersionGuard(unittest.TestCase):
             ("laguna-xs-2.1", "laguna-s-2-1", "Laguna S 2.1"),
             ("glm-4.6v", "glm-4-6", "GLM-4.6"),
             ("glm-5v-turbo", "glm-5-turbo", "GLM-5 Turbo"),
+            ("example-long-model-4.6-v-instruct", "example-long-model-4-6-instruct", "Example Long Model 4.6 Instruct"),
             ("qwen3.8-vl-27b", "qwen3-8-27b", "Qwen3.8 27B"),
         ):
             with self.subTest(route_id):

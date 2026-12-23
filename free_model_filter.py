@@ -1148,7 +1148,8 @@ def version_numbers(value: str) -> tuple[int, ...]:
 
 # One- and two-letter sizes and the vision marker, only where they stand alone or
 # end a number: "laguna-xs-2.1", "qwen3-vl", "glm-4.6v". Not the "v" of "v4".
-_SHORT_TIER_RE = re.compile(r"(?<![a-z0-9])(?:xs|s|m|l|xl|vl)(?![a-z0-9])|(?<=\d)v(?![a-z0-9])")
+_SHORT_TIER_RE = re.compile(r"(?<![a-z0-9])(?:xs|s|m|l|xl|vl)(?![a-z0-9])|(?<=\d)v(?![a-z0-9])"
+    r"|(?<![a-z0-9])v(?![a-z0-9]|[ ._-]?\d)")
 
 
 def tier_words(value: str) -> frozenset[str]:
@@ -5394,7 +5395,7 @@ def run(args: argparse.Namespace) -> int:
     summary["warnings"] = catalogue_warnings(
         Path(args.previous) if args.previous else selected_json, index_version, len(selected)
     )
-    summary["warnings"].extend(f"source unavailable: {error}" for error in source_errors)
+    summary["warnings"].extend(f"source unavailable: {error[:160]}" for error in source_errors)
     for name, info in sources.items():
         if info["stale"] and not args.offline:
             age = (time.time() - info["validated_unix"]) / 3600
