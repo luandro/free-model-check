@@ -19,7 +19,8 @@ DRY_RUN=0
 HARNESS_INTEGRATION=0
 # Optional files, installed beside free_model_filter.py when the checkout has them.
 OPTIONAL_MODULES=(free_model_providers.py model_providers.json free_model_cache.py
-    free_model_changes.py scripts/free-models-pick.py scripts/free-models-roster.py)
+    free_model_changes.py scripts/free-models-pick.py scripts/free-models-roster.py
+    scripts/free-models-gate.py)
 
 die() {
     local code="${2:-1}"
@@ -136,7 +137,7 @@ archive_old_env() {
     dest="$dir/free-models.env.$(date +%Y%m%dT%H%M%S).$$"
     mv "$old" "$dest"
     chmod 600 "$dest"
-    tmp="$(mktemp "$STATE_DIR/manifest.XXXXXX")"
+    tmp="$(mktemp "$STATE_DIR/.fm-tmp.XXXXXXXXXX")"
     awk -v p="$old sha256:" 'index($0, p) != 1' "$MANIFEST" >"$tmp"
     mv "$tmp" "$MANIFEST"
     printf 'NOTE: keys are no longer written to disk. Moved %s to %s; it still holds key values.\n' "$old" "$dest" >&2
@@ -336,7 +337,7 @@ do_uninstall() {
 
             if [[ $begin_count -eq 1 && $end_count -eq 1 ]]; then
                 local tmp_block
-                tmp_block="$(mktemp "$STATE_DIR/block.XXXXXX")"
+                tmp_block="$(mktemp "$STATE_DIR/.fm-tmp.XXXXXXXXXX")"
                 awk -v begin="$begin_mark" -v end="$end_mark" '
                     $0 == begin { in_block=1; next }
                     $0 == end   { in_block=0; next }
@@ -348,7 +349,7 @@ do_uninstall() {
 
                 if [[ "$block_hash" == "$agents_md_block_sha" ]]; then
                     local tmp_agents
-                    tmp_agents="$(mktemp "$STATE_DIR/AGENTS.md.XXXXXX")"
+                    tmp_agents="$(mktemp "$STATE_DIR/.fm-tmp.XXXXXXXXXX")"
                     # The append path writes a blank line before the begin
                     # marker; strip that same single blank line here so repeated
                     # install/uninstall cycles do not accumulate blank lines. A
@@ -420,7 +421,7 @@ do_uninstall() {
         local unexpected
         unexpected="$(find "$stage" -mindepth 1 -maxdepth 1 \
             -regextype posix-extended \
-            \( ! -type f -o ! -regex '.*/free_models(_[a-z]+)?\.(json|csv)' \) \
+            \( ! -type f -o ! -regex '.*/free_models(_(unmatched|diagnostics|unbenchmarked|stealthmark|published))?\.(json|csv)' \) \
             -print 2>/dev/null)"
         if [[ -n "$unexpected" ]]; then
             printf 'WARNING: %s has unexpected content; leaving it alone\n' "$stage" >&2
@@ -444,7 +445,7 @@ do_uninstall() {
             rmdir "$stale"
         fi
     done
-    for stale in "$STATE_DIR"/manifest.* "$STATE_DIR"/block.* "$STATE_DIR"/AGENTS.md.*; do
+    for stale in "$STATE_DIR"/.fm-tmp.*; do
         [[ -f "$stale" && ! -L "$stale" ]] || continue
         rm -f "$stale"
     done
@@ -469,7 +470,7 @@ do_uninstall() {
 # the file is rebuilt section by section instead.
 manifest_add() {
     local section="${1//[\[\]]/}" line="$2" tmp
-    tmp="$(mktemp "$STATE_DIR/manifest.XXXXXX")"
+    tmp="$(mktemp "$STATE_DIR/.fm-tmp.XXXXXXXXXX")"
     if [[ ! -f "$MANIFEST" ]]; then
         printf '[meta]\nversion=1\nstate_dir=%s\nrepo=%s\n' "$STATE_DIR" "$REPO_ROOT" >"$tmp"
     else
@@ -745,13 +746,36 @@ for path in "${preflight_paths[@]}"; do
     fi
 done
 
-# Clear [complete] immediately after preflight, before any credential, script,
+# Step 5: Credentials. Checked before anything changes, so a missing
+# key cannot break a working install. Nothing is written: keys are resolved now for the
+# bootstrap, and again by the wrapper on every run.
+# /dev/null: following it makes shellcheck read its "return when sourced" as ours.
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/free-models-refresh.sh"
+load_keys "$REPO_ROOT/model_providers.json" "$REPO_ROOT/.env"
+printf 'Keys found: %s\n' "${KEYS_FOUND[*]:-none}"
+for found in "${KEYS_FOUND[@]}"; do
+    if [[ "$found" == *" (environment)" ]]; then
+        printf 'NOTE: %s comes from this shell; the timers see it only if it is also in the keyring, the repo .env or the systemd user environment\n' "${found%% *}" >&2
+    fi
+done
+[[ -n "${AA_API_KEY:-}" ]] || die "AA_API_KEY not found in the environment, the keyring or $REPO_ROOT/.env"
+export OPENCODE_BIN
+# A provider list, not a secret, so it may go in the units for the timers. The
+# character check keeps it from adding lines to a unit file.
+UNBILLED_LINE=""
+if [[ -n "${FREE_MODELS_UNBILLED:-}" ]]; then
+    [[ "$FREE_MODELS_UNBILLED" =~ ^[A-Za-z0-9_,\ -]+$ ]] || die "FREE_MODELS_UNBILLED must be a list of provider ids"
+    UNBILLED_LINE="Environment=\"FREE_MODELS_UNBILLED=$FREE_MODELS_UNBILLED\""
+fi
+
+# Clear [complete] immediately after preflight, before any script,
 # or unit is (re)written: a crash mid-install must not leave a mixed install
 # still marked complete, which would make the timers treat a partial install as
 # done. A re-install (plain or --update) must not inherit a stale marker.
 if [[ -f "$MANIFEST" ]] && grep -qxF '[complete]' "$MANIFEST"; then
     # Rewrite the manifest without the [complete] section.
-    tmp_manifest="$(mktemp "$STATE_DIR/manifest.XXXXXX")"
+    tmp_manifest="$(mktemp "$STATE_DIR/.fm-tmp.XXXXXXXXXX")"
     awk '
         BEGIN { skip=0 }
         /^\[complete\]/ { skip=1; next }
@@ -774,28 +798,6 @@ fi
 }
 
 archive_old_env
-
-# Step 5: Credentials. Nothing is written: keys are resolved now for the
-# bootstrap, and again by the wrapper on every run.
-# /dev/null: following it makes shellcheck read its "return when sourced" as ours.
-# shellcheck source=/dev/null
-source "$REPO_ROOT/scripts/free-models-refresh.sh"
-load_keys "$REPO_ROOT/model_providers.json" "$REPO_ROOT/.env"
-printf 'Keys found: %s\n' "${KEYS_FOUND[*]:-none}"
-for found in "${KEYS_FOUND[@]}"; do
-    if [[ "$found" == *" (environment)" ]]; then
-        printf 'NOTE: %s comes from this shell; the timers see it only if it is also in the keyring, the repo .env or the systemd user environment\n' "${found%% *}" >&2
-    fi
-done
-[[ -n "${AA_API_KEY:-}" ]] || die "AA_API_KEY not found in the environment, the keyring or $REPO_ROOT/.env"
-export OPENCODE_BIN
-# A provider list, not a secret, so it may go in the units for the timers. The
-# character check keeps it from adding lines to a unit file.
-UNBILLED_LINE=""
-if [[ -n "${FREE_MODELS_UNBILLED:-}" ]]; then
-    [[ "$FREE_MODELS_UNBILLED" =~ ^[A-Za-z0-9_,\ -]+$ ]] || die "FREE_MODELS_UNBILLED must be a list of provider ids"
-    UNBILLED_LINE="Environment=\"FREE_MODELS_UNBILLED=$FREE_MODELS_UNBILLED\""
-fi
 
 # Step 6: Install scripts
 # Install scripts: the filter is copied as well, so the timers do not depend on
@@ -839,7 +841,8 @@ Environment="OPENCODE_BIN=$OPENCODE_BIN"
 Environment="FREE_MODELS_ENV_FILE=$REPO_ROOT/.env"
 $UNBILLED_LINE
 ExecStart="$STATE_DIR/free-models-refresh.sh"
-WorkingDirectory="$STATE_DIR"
+# Unquoted: systemd takes quotes here as part of the path and rejects the unit.
+WorkingDirectory=$STATE_DIR
 # Exit 75 means another run held the lock: routine, not a failure.
 SuccessExitStatus=75
 # A failed refresh (feed down, rejected catalogue) is retried well before the
@@ -878,7 +881,8 @@ Environment="OPENCODE_BIN=$OPENCODE_BIN"
 Environment="FREE_MODELS_ENV_FILE=$REPO_ROOT/.env"
 $UNBILLED_LINE
 ExecStart="$STATE_DIR/free-models-refresh.sh" --skip-filter
-WorkingDirectory="$STATE_DIR"
+# Unquoted: systemd takes quotes here as part of the path and rejects the unit.
+WorkingDirectory=$STATE_DIR
 SuccessExitStatus=75
 TimeoutStartSec=1800
 EOF
@@ -961,7 +965,7 @@ if [[ $HARNESS_INTEGRATION -eq 1 ]]; then
             # We recorded this block at install time. Replace it only while the
             # enclosed text still matches that hash; otherwise the user edited it
             # and it is no longer ours to rewrite.
-            tmp_now="$(mktemp "$STATE_DIR/block.XXXXXX")"
+            tmp_now="$(mktemp "$STATE_DIR/.fm-tmp.XXXXXXXXXX")"
             awk -v begin="$BEGIN_MARK" -v end="$END_MARK" '
                 $0 == begin { inside=1; next }
                 $0 == end   { inside=0; next }
@@ -978,7 +982,7 @@ if [[ $HARNESS_INTEGRATION -eq 1 ]]; then
             else
                 # Replace the enclosed lines, keeping the markers. The body is
                 # byte-identical to the append path so the recorded hash holds.
-                tmp_agents="$(mktemp "$STATE_DIR/AGENTS.md.XXXXXX")"
+                tmp_agents="$(mktemp "$STATE_DIR/.fm-tmp.XXXXXXXXXX")"
                 awk -v begin="$BEGIN_MARK" -v end="$END_MARK" -v block="$AGENTS_BODY" '
                     $0 == begin { print; print block; skipping=1; next }
                     $0 == end   { skipping=0; print; next }
@@ -1009,7 +1013,7 @@ if [[ $HARNESS_INTEGRATION -eq 1 ]]; then
     fi
     # Record hash of enclosed text
     # Extract lines between markers to temp file
-    tmp_block="$(mktemp "$STATE_DIR/block.XXXXXX")"
+    tmp_block="$(mktemp "$STATE_DIR/.fm-tmp.XXXXXXXXXX")"
     awk -v begin="$BEGIN_MARK" -v end="$END_MARK" '
         $0 == begin { in_block=1; next }
         $0 == end { in_block=0; next }
@@ -1020,7 +1024,7 @@ if [[ $HARNESS_INTEGRATION -eq 1 ]]; then
     if [[ $agents_block_owned -eq 1 ]]; then
         # Record path= and block_sha256= under [agents_md], replacing any previous
         # values so a re-run does not append duplicates.
-        tmp_manifest="$(mktemp "$STATE_DIR/manifest.XXXXXX")"
+        tmp_manifest="$(mktemp "$STATE_DIR/.fm-tmp.XXXXXXXXXX")"
         {
             cat "$MANIFEST"
             grep -qxF '[agents_md]' "$MANIFEST" 2>/dev/null || printf '\n[agents_md]\n'
@@ -1310,10 +1314,15 @@ else
 fi
 
 # Step 11: Timers
+timers_ok=1
+# Also the only check of the unit files themselves: a unit systemd rejects would
+# otherwise look like a missing user bus.
+systemd-analyze --user verify "$UNIT_DIR"/free-models-{refresh,probe}.{service,timer} >&2 || timers_ok=0
 systemctl --user daemon-reload || printf 'WARNING: systemctl --user daemon-reload failed\n' >&2
 if ! systemctl --user enable --now free-models-refresh.timer free-models-probe.timer; then
     # A sandbox or a host without a reachable user bus lands here. The units are
-    # written and the manifest is accurate, so this is a warning, not a failure.
+    # written and the manifest is accurate, so finish, then exit 3.
+    timers_ok=0
     printf 'WARNING: could not enable timers; run "systemctl --user enable --now free-models-refresh.timer free-models-probe.timer" later\n' >&2
 fi
 
@@ -1325,3 +1334,7 @@ printf 'Refresh interval: %s\n' "$INTERVAL_REFRESH"
 printf 'Probe interval: %s\n' "$INTERVAL_PROBE"
 systemctl --user list-timers 'free-models-*' || true
 printf 'Uninstall with: ./install.sh --uninstall\n'
+if [[ $timers_ok -ne 1 ]]; then
+    printf 'ERROR: installed, but the timers are not running; nothing will refresh by itself\n' >&2
+    exit 3
+fi

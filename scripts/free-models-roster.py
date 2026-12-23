@@ -88,8 +88,6 @@ def propose(roster: dict[str, Any], state: dict[str, Any], now: float,
         raise RosterError("roster has no roles.junior.chain_free list")
     chain = junior["chain_free"]
     notes: list[str] = []
-    if not state["models"]:
-        return chain, ["state has no models; nothing changed"]
     today = date.fromtimestamp(now)
     ok_status = f"ok {today.isoformat()} ({MANAGER})"
 
@@ -111,10 +109,14 @@ def propose(roster: dict[str, Any], state: dict[str, Any], now: float,
             continue
         entry = dict(original)
         key = pick.base_id(str(entry.get("model", "")))
-        _position, _model, route = routes.get(key, (0, {}, None))
-        # Checked before the hold below: a privacy limit outranks an edited status.
-        if (route is not None and route.get("trains_on_prompts") is not False
-                and not allow_training):
+        # Checked before the hold below: cost and privacy outrank an edited status.
+        # A route that got a price simply leaves the free catalogue, so a missing
+        # one can no longer be assumed free. It is added back if it returns.
+        if key not in routes:
+            notes.append(f"removing {entry['id']}: no longer listed as free")
+            continue
+        _position, _model, route = routes[key]
+        if route.get("trains_on_prompts") is not False and not allow_training:
             notes.append(f"removing {entry['id']}: may train on prompts")
             continue
         status = str(entry.get("status", ""))
@@ -126,10 +128,10 @@ def propose(roster: dict[str, Any], state: dict[str, Any], now: float,
             if (today - edited).days < HOLD_DAYS:
                 managed.append(entry)
                 continue
-        if route is not None and route.get("state") == "gone":
+        if route.get("state") == "gone":
             notes.append(f"removing {entry['id']}: route is gone")
             continue
-        if route is not None and pick.route_ok(route):
+        if pick.route_ok(route):
             entry.pop("not_ok_since", None)
             entry.pop("held_since", None)
             if status != entry.get("managed_status"):
@@ -138,7 +140,7 @@ def propose(roster: dict[str, Any], state: dict[str, Any], now: float,
             if model_id:
                 entry["model"] = model_id
         else:
-            last_ok = pick.unix_time(route.get("last_ok")) if route is not None else None
+            last_ok = pick.unix_time(route.get("last_ok"))
             if last_ok is None:
                 last_ok = pick.unix_time(entry.get("not_ok_since"))
                 if last_ok is None:

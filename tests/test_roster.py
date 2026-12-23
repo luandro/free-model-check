@@ -108,12 +108,10 @@ class RosterTest(unittest.TestCase):
         self.run_roster("--apply", "--allow-training")
         self.assertEqual([e["model"] for e in self.managed()], ["x/unknown"])
 
-    def test_empty_or_stale_state_changes_nothing(self):
+    def test_stale_state_changes_nothing(self):
         self.state(route("x/new"))
         self.run_roster("--apply")
         before = self.path.read_text()
-        self.state()
-        self.assertEqual(self.run_roster("--apply")[0], 0)
         self.state(catalogue_generated_unix=int(time.time()) - 7 * 3600)
         self.assertEqual(self.run_roster("--apply")[0], 2)
         self.assertEqual(self.path.read_text(), before)
@@ -136,17 +134,19 @@ class RosterTest(unittest.TestCase):
         self.assertEqual(self.managed(), [])
         self.assertEqual([e["id"] for e in self.chain()], ["owner"])
 
-    def test_route_missing_from_state_waits_48h(self):
-        self.state(route("x/new"))
-        self.run_roster("--apply")
-        self.state(route("x/other", invocations={}))
-        self.run_roster("--apply")
-        self.assertIn("not_ok_since", self.managed()[0])
-        with mock.patch.object(roster.time, "time", return_value=time.time() + 49 * 3600), \
-                mock.patch.object(roster.pick, "load_state", return_value={
-                    "models": [model("o", 1, [route("x/other", invocations={})])]}):
-            self.run_roster("--apply")
-        self.assertEqual(self.managed(), [])
+    def test_route_that_left_the_free_catalogue_is_removed_at_once(self):
+        # This is how a route that became paid looks: it is simply absent.
+        for remaining in ([route("x/other", invocations={})], []):
+            for status in (None, f"rate limited {today()}"):
+                with self.subTest(remaining=len(remaining), status=status):
+                    self.path.write_text(HAND, encoding="utf-8")
+                    self.state(route("x/new"))
+                    self.run_roster("--apply")
+                    if status:
+                        self.edit_managed(status=status)
+                    self.state(*remaining)
+                    self.assertIn("no longer listed as free", self.run_roster("--apply")[2])
+                    self.assertEqual([e["id"] for e in self.chain()], ["owner"])
 
     def test_agent_edited_status_is_held(self):
         self.state(route("x/new"))

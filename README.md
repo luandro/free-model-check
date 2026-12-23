@@ -131,7 +131,9 @@ python3 scripts/free-models-roster.py            # dry run: prints a diff
 python3 scripts/free-models-roster.py --apply    # writes the roster
 ```
 
-`roster` maintains only the entries it owns in `roles.junior.chain_free` of
+`roster` removes an entry it owns as soon as the route leaves the free catalogue,
+which is what a new price looks like. It runs only when you run it. It maintains
+only the entries it owns in `roles.junior.chain_free` of
 `~/.software-factory/roster.json`; hand-written entries are left alone. It adds
 no route that may train on prompts unless `--allow-training` is passed.
 

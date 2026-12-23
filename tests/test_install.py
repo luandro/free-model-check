@@ -68,7 +68,7 @@ class InstallTest(unittest.TestCase):
         for path in (self.home, self.repo / "scripts/skills/free-models-junior", self.bin):
             path.mkdir(parents=True)
         for name in ("install.sh", "scripts/free-models-lock.py", "scripts/free-models-refresh.sh",
-                     "scripts/skills/free-models-junior/SKILL.md"):
+                     "scripts/free-models-gate.py", "scripts/skills/free-models-junior/SKILL.md"):
             shutil.copy(REPO / name, self.repo / name)
         self.write(self.repo / "free_model_filter.py", STUB_FILTER)
         self.write(self.repo / "scripts/free-models-probe.py", STUB_PROBE)
@@ -156,6 +156,39 @@ class InstallTest(unittest.TestCase):
         self.install("--update")
         self.assertEqual(self.run_script(self.repo / "install.sh", "--uninstall").returncode, 0)
         self.assertFalse((self.state / "free-models-pick.py").exists())
+
+    @unittest.skipUnless(shutil.which("systemd-analyze"), "needs systemd-analyze")
+    def test_systemd_accepts_the_units(self):
+        self.install()
+        result = subprocess.run(
+            [shutil.which("systemd-analyze"), "--user", "verify", *map(str, self.units.iterdir())],
+            capture_output=True, text=True, timeout=60)
+        for problem in ("fatal error", "bad unit file", "not absolute", "Unknown key"):
+            self.assertNotIn(problem, result.stderr)
+
+    def test_inactive_timers_fail_the_install(self):
+        self.write(self.bin / "systemctl", "#!/bin/sh\nexit 1\n")
+        result = self.run_script(self.repo / "install.sh")
+        self.assertEqual(result.returncode, 3, result.output)
+
+    def test_failed_update_leaves_a_working_install(self):
+        self.install()
+        before = (self.state / "installed-manifest").read_text()
+        del self.env["AA_API_KEY"]
+        self.assertNotEqual(self.run_script(self.repo / "install.sh", "--update").returncode, 0)
+        self.assertEqual((self.state / "installed-manifest").read_text(), before)
+
+    def test_uninstall_keeps_user_backups(self):
+        self.install()
+        stage = self.state / "staging-bootstrap"
+        stage.mkdir(exist_ok=True)
+        kept = [self.state / "AGENTS.md.bak-20261207", self.state / "manifest.backup",
+                stage / "free_models_backup.json"]
+        for path in kept:
+            path.write_text("mine")
+        self.run_script(self.repo / "install.sh", "--uninstall")
+        for path in kept:
+            self.assertEqual(path.read_text(), "mine")
 
     def test_harness_integration_is_opt_in_and_snapshotted(self):
         self.install()

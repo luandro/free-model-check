@@ -46,6 +46,17 @@ class VersionGuard(unittest.TestCase):
         self.assertIsNone(matched("acme-giant-5-pro", "Acme Giant 5 Pro",
                                   row("acme-giant-5-max", "Acme Giant 5 Max")))
 
+    def test_size_and_vision_siblings_are_rejected(self):
+        for route_id, slug, name in (
+            ("laguna-xs-2.1", "laguna-s-2-1", "Laguna S 2.1"),
+            ("glm-4.6v", "glm-4-6", "GLM-4.6"),
+            ("glm-5v-turbo", "glm-5-turbo", "GLM-5 Turbo"),
+            ("qwen3.8-vl-27b", "qwen3-8-27b", "Qwen3.8 27B"),
+        ):
+            with self.subTest(route_id):
+                self.assertIsNone(matched(route_id, "", row(slug, name)))
+        self.assertEqual(matched("glm-4.6v", "", row("glm-4-6v", "GLM-4.6V")), "glm-4-6v")
+
     def test_legitimate_matches_survive(self):
         cases = [
             ("kimi-k3:free", "Kimi K3", "kimi-k3", "Kimi K3"),

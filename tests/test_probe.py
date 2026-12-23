@@ -196,6 +196,33 @@ class SweepTest(unittest.TestCase):
             self.rewrite_route(next_probe_after=0)
         self.assertEqual(len(self.calls), 2)
 
+    def test_registry_limit_applies_when_the_route_has_none(self):
+        models = [record(str(i), 40 - i, routes=[route("openrouter", f"m{i}:free")]) for i in range(14)]
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}):
+            self.run_sweep(models)
+        self.assertEqual(len(self.calls), 12)  # a quarter of 50 a day, shared by all models
+
+    def test_quota_free_needs_attestation_at_probe_time(self):
+        groq = route("groq", "m", verification="quota-free", env_key="GROQ_API_KEY",
+                     api_base="https://api.groq.com/openai/v1")
+        models = [record("a", 30, routes=[groq])]
+        env = {"GROQ_API_KEY": "k", "FREE_MODELS_UNBILLED": "gemini"}
+        with mock.patch.dict(os.environ, env):
+            self.run_sweep(models)
+        self.assertEqual(self.calls, [])
+        self.assertIn("FREE_MODELS_UNBILLED", self.one_route()["error"])
+        with mock.patch.dict(os.environ, {**env, "FREE_MODELS_UNBILLED": "gemini, groq"}):
+            self.run_sweep(models)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_managed_state_is_written_only_under_the_lock(self):
+        self.state = self.dir / "free_models_junior.json"
+        (self.dir / "installed-manifest").touch()
+        models = [record("a", 30, routes=[route()])]
+        with mock.patch.dict(os.environ, {"_FREE_MODELS_LOCKED": "0"}):
+            self.assertEqual(self.run_sweep(models), 2)
+        self.assertFalse(self.state.exists())
+
     def test_auth_waits_for_a_credential_change(self):
         models = [record("a", 30, routes=[route()])]
         self.result = probe.probe_result("auth", 401)

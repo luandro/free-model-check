@@ -384,37 +384,7 @@ PY
     # feed failed. The second case is accepted once the previous catalogue is over
     # 24 hours old, so a feed that stays dead cannot freeze the pipeline.
     grc=0
-    python3 - "$CATALOGUE" "$STAGE/free_models.json" <<'PY' || grc=$?
-import json, sys, time
-try:
-    with open(sys.argv[1]) as handle:
-        old = json.load(handle)
-    old_models = old["models"] + old.get("unproven", [])
-except (OSError, ValueError, KeyError, TypeError):
-    sys.exit(0)
-with open(sys.argv[2]) as handle:
-    new = json.load(handle)
-new_models = new["models"] + new.get("unproven", [])
-if old["models"] and not new["models"]:
-    print("new catalogue is empty", file=sys.stderr)
-    sys.exit(1)
-if len(new_models) >= len(old_models):
-    sys.exit(0)
-summary = new["summary"]
-failed = {n for n, s in (summary.get("sources") or {}).items() if not s.get("ok", True)}
-failed |= {e.split(":", 1)[0] for e in summary.get("source_errors") or []}
-def routes(models):
-    return {(r.get("provider"), r.get("route_model")): r.get("source")
-            for m in models for r in m.get("free_routes", [])}
-kept = routes(new_models)
-lost = {source for route, source in routes(old_models).items() if route not in kept}
-culprits = sorted(failed & lost)
-age = time.time() - ((old.get("summary") or {}).get("generated_unix") or 0)
-if culprits and age < 24 * 3600:
-    print(f"catalogue dropped from {len(old_models)} to {len(new_models)} models "
-          f"because of failed sources: {', '.join(culprits)}", file=sys.stderr)
-    sys.exit(1)
-PY
+    python3 "$STATE_DIR/free-models-gate.py" "$CATALOGUE" "$STAGE/free_models.json" || grc=$?
     if [ "$grc" -ne 0 ]; then
         echo "rejecting the new catalogue; keeping previous catalogue" >&2
         exit 80
@@ -475,7 +445,7 @@ PY
             # [files]; appending at the end of the file would land it in whatever
             # section happens to be last.
             dest_hash="$staged_hash"
-            tmp_manifest="$(mktemp "$STATE_DIR/manifest.XXXXXX")"
+            tmp_manifest="$(mktemp "$STATE_DIR/.fm-tmp.XXXXXXXXXX")"
             # Anchored existence test, identical to the replacement below: an
             # unanchored grep could report a row present (substring match) that
             # the anchored awk then fails to replace, silently diverging.
@@ -600,7 +570,7 @@ if [ "$publish_rc" -ne 0 ]; then
 fi
 rm -f "$PROBE_TMP"
 # Record or refresh the state file's hash so uninstall can verify it.
-tmp_manifest="$(mktemp "$STATE_DIR/manifest.XXXXXX")"
+tmp_manifest="$(mktemp "$STATE_DIR/.fm-tmp.XXXXXXXXXX")"
 if manifest_has "$STATE_FILE"; then
     awk -v old="$STATE_FILE sha256:" -v new="$STATE_FILE sha256:$state_hash" '
         index($0, old) == 1 { print new; next }

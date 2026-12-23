@@ -53,10 +53,16 @@ jobs:
           status=${PIPESTATUS[0]}
           set -e
           if [ "$status" -eq 0 ]; then
+            if ! python scripts/free-models-gate.py --strict /tmp/previous.json free_models.json; then
+              echo "::warning::The new report is incomplete; not deploying, the live page is kept."
+              echo "ok=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             echo "ok=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if grep -qE "HTTP 429|Rate limit exceeded" /tmp/build.log; then
+          # Only the error that ended the run: an optional feed may also have hit a 429.
+          if grep '^ERROR:' /tmp/build.log | tail -n 1 | grep -qE "HTTP 429|Rate limit exceeded"; then
             echo "::warning::Rate limit reached; not deploying, the live page is kept."
             echo "ok=false" >> "$GITHUB_OUTPUT"
             exit 0

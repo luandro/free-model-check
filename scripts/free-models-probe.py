@@ -70,7 +70,9 @@ PROBE_TOOL = {
 # Reasoning models spend output budget before they emit the tool call.
 PROBE_MAX_TOKENS = 1024
 PROBED_VERIFICATIONS = ("zero-priced", "quota-free")
-DEFAULT_INTERVAL = 90 * 60
+# Under the 90 minutes between every third timer tick, so jitter cannot push a
+# route to the next tick and past the pick script's two-hour limit.
+DEFAULT_INTERVAL = 85 * 60
 BACKOFF_SECONDS = (30 * 60, 3600, 2 * 3600, 4 * 3600)
 # gone/unsupported routes, and auth routes whose key changed only in the
 # environment (undetectable without storing something derived from the key).
@@ -1511,14 +1513,15 @@ class Sweep:
         entry = route_entry(route, self.callable_ids, listed.get("opencode_provider"))
         key = (entry["provider"], entry["route_model"])
         if key not in self.done:
-            self.fill(entry, route, self.previous.get(key) or {})
+            self.fill(entry, route, self.previous.get(key) or {}, listed)
             derive_available(entry)
             self.done[key] = entry
             if self.verbose:
                 print(verbose_line(entry), file=sys.stderr)
         return self.done[key]
 
-    def fill(self, entry: dict[str, Any], route: dict[str, Any], old: dict[str, Any]) -> None:
+    def fill(self, entry: dict[str, Any], route: dict[str, Any], old: dict[str, Any],
+             listed: dict[str, Any]) -> None:
         """Set an entry's state from a new probe or from the previous one."""
         entry["last_ok"] = old.get("last_ok")
         if old.get("probe_day") == self.today:
@@ -1527,6 +1530,11 @@ class Sweep:
         verification = str(route.get("verification") or "")
         if verification not in PROBED_VERIFICATIONS:
             entry["error"] = f"skipped: {verification or 'unverified'} routes are never probed"
+            return
+        # Checked again here: the catalogue may predate a withdrawn attestation.
+        attested = re.split(r"[,\s]+", self.credentials.get("FREE_MODELS_UNBILLED", "").lower())
+        if verification == "quota-free" and entry["provider"].lower() not in attested:
+            entry["error"] = "skipped: the key could be billed; provider not in FREE_MODELS_UNBILLED"
             return
         request, immediate = plan_probe(route, self.credentials, self.request_timeout, self.providers)
         entry["key_present"] = bool((request or {}).get("secrets"))
@@ -1542,7 +1550,7 @@ class Sweep:
             or self.credentials_unix > parse_utc(old.get("last_probed"))
         ):
             waiting = False
-        route_cap, provider_cap = daily_cap(route.get("limits"))
+        route_cap, provider_cap = daily_cap(route.get("limits") or listed.get("limits"))
         spent = self.spent.get(entry["provider"], 0)
         capped = entry["probes_today"] >= route_cap or (
             provider_cap is not None and spent >= provider_cap
@@ -1719,6 +1727,14 @@ def run_sweep(argv: list[str]) -> int:
     state_path = Path(os.path.expanduser(args.state))
     env_path = Path(os.path.expanduser(args.env_file))
     repo_env = source_repo_root() / ".env"
+    # The wrapper holds the lock and records the file's hash; writing here without
+    # it would race the timer and make every later run refuse the state file.
+    if ((state_path.parent / "installed-manifest").exists()
+            and state_path.name == "free_models_junior.json"
+            and os.environ.get("_FREE_MODELS_LOCKED") != "1"):
+        print(f"free-models-probe: {state_path} is managed by the timers; "
+              "run free-models-refresh.sh --skip-filter instead", file=sys.stderr)
+        return 2
     try:
         # The caller may have verified a hash it read separately; pass it so the
         # check is made against the exact bytes parsed here, not a second read.

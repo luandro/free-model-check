@@ -218,7 +218,9 @@
       "adapter": null,
       "free_rule": null,
       "class": "zero-priced",
-      "limits": null,
+      "limits": {
+        "rpd": 50
+      },
       "trains": null,
       "trains_source": null,
       "client": null,

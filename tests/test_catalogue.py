@@ -99,8 +99,11 @@ class Run(unittest.TestCase):
         self.assertIsNone(sources["kilo"]["fetched_unix"])
 
     def test_warns_on_index_change_and_halved_selection(self):
-        self.assertEqual(self.run_main()["summary"]["warnings"], [])
+        warnings = self.run_main()["summary"]["warnings"]
+        self.assertTrue(warnings)  # every route feed is down here
+        self.assertEqual([w for w in warnings if not w.startswith("source unavailable: ")], [])
         warnings = self.run_main(version=5.0, rows=[aa("other", "Other", 40)])["summary"]["warnings"]
+        warnings = [w for w in warnings if not w.startswith("source unavailable: ")]
         self.assertEqual(len(warnings), 2, warnings)
 
 
