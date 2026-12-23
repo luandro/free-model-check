@@ -2458,15 +2458,15 @@ def exact_names(*values: str) -> set[str]:
     """The names a model goes by, for equality only.
 
     Stricter than normalize_text: brackets keep their words, sizes and dates,
-    "+" reads as "plus" and the dot between digits stays. A dotted "v1.1" reads
-    as "1.1".
+    "+" reads as "plus", and the dot between digits and "latest" stay: a "-latest"
+    id is whichever release is current. A dotted "v1.1" reads as "1.1".
     """
     names = set()
     for value in values:
         # One value at a time: alias_variants deduplicates by the looser rule.
         for alias in alias_variants(value):
             s = unicodedata.normalize("NFKD", alias).encode("ascii", "ignore").decode("ascii").lower()
-            s = re.sub(r"\(free\)|:free\b|\blatest\b", " ", s)
+            s = re.sub(r"\(free\)|:free\b", " ", s)
             s = re.sub(r"(?<![a-z0-9])free(?![a-z0-9])", " ", s)
             s = re.sub(r"(?<![a-z0-9])v(?=\d+\.\d)", "", s).replace("+", "plus")
             names.add(re.sub(r"[^a-z0-9.]|(?<!\d)\.|\.(?!\d)", "", s))

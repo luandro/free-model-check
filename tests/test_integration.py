@@ -202,6 +202,7 @@ class Run(unittest.TestCase):
             ("ministral-3-free", (("ministral-14b", 11.09, "Ministral 3 (14B Reasoning 2512)"),)),
             ("command-r-free", (("command-r-plus", 20.0, "Command R+"),)),
             ("wisp-1.1-free", (("wisp-11", 30.0),)),
+            ("ministral-8b-free", (("ministral-8b-latest", 8.97),)),
         ):
             with self.subTest(route):
                 self.assert_unproven_coding(
