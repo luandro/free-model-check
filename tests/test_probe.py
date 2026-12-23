@@ -283,6 +283,20 @@ class SweepTest(unittest.TestCase):
             self.assertIsNone(revoked["best_available_route"])
             self.assertEqual(self.run_sweep(models), 5)  # nothing new to withdraw
 
+    def test_offline_sweep_drops_routes_that_left_the_catalogue(self):
+        # A route that got a price, or whose provider lost its attestation.
+        models = [record("a", 40, routes=[route(), route("openrouter", "m:free")]),
+                  record("b", 30, routes=[route(model="b:free")])]
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}):
+            self.run_sweep(models)
+        self.rewrite_route(next_probe_after=0)
+        self.result = probe.probe_result("transient", error="dns error", network="error")
+        left = [record("a", 40, routes=[route()])]
+        self.assertEqual(self.run_sweep(left), 0)
+        self.assertEqual([[r["provider"] for r in m["routes"]] for m in self.models()], [["kilo"]])
+        self.assertEqual(self.one_route()["state"], "ok")
+        self.assertEqual(self.run_sweep(left), 5)
+
     def test_spend_is_read_from_a_state_without_the_counter(self):
         models = [record(str(i), 40 - i, routes=[route("openrouter", f"m{i}:free")]) for i in range(14)]
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}):
