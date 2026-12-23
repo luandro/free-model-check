@@ -132,10 +132,22 @@ python3 scripts/free-models-roster.py --apply    # writes the roster
 ```
 
 `roster` removes an entry it owns as soon as the route leaves the free catalogue,
-which is what a new price looks like. It runs only when you run it. It maintains
-only the entries it owns in `roles.junior.chain_free` of
+which is what a new price looks like. It maintains only the entries it owns in `roles.junior.chain_free` of
 `~/.software-factory/roster.json`; hand-written entries are left alone. It adds
 no route that may train on prompts unless `--allow-training` is passed.
+
+By default it runs only when you run it. To run it after every successful probe,
+set `FREE_MODELS_ROSTER` in the repository's `.env`:
+
+| Value | Effect |
+|---|---|
+| `private` | Update the roster with routes known not to train on prompts. |
+| `any` | Also include routes that train on prompts or do not say (`--allow-training`). |
+| `off` or unset | Leave the roster alone. |
+
+With `any`, a manual `--apply` needs `--allow-training` too; without it, the
+entries that may train are removed. The previous roster is kept beside it as
+`roster.json.bak-fm-*` each time the file changes.
 
 ### What changed between two catalogues
 

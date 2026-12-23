@@ -590,7 +590,30 @@ else
 fi
 mv "$tmp_manifest" "$MANIFEST"
 
-# 8. Success.
+# 8. Roster, only when the user asked for it: FREE_MODELS_ROSTER in the
+# environment or the .env. "private" adds only routes known not to train on
+# prompts; "any" also adds the rest. A failure must not fail the refresh: the
+# next run tries again.
+roster_mode="${FREE_MODELS_ROSTER:-}"
+if [ -z "$roster_mode" ] && [ -n "${FREE_MODELS_ENV_FILE:-}" ]; then
+    roster_mode="$(dotenv_value "$FREE_MODELS_ENV_FILE" FREE_MODELS_ROSTER)"
+fi
+roster_args=(--apply --roster "$STATE_DIR/roster.json" --state "$STATE_FILE")
+case "$roster_mode" in
+    ''|off) roster_args=() ;;
+    private) ;;
+    any) roster_args+=(--allow-training) ;;
+    *)
+        echo "warning: FREE_MODELS_ROSTER must be private, any or off; roster not updated" >&2
+        roster_args=()
+        ;;
+esac
+if [ "${#roster_args[@]}" -gt 0 ]; then
+    timeout 60 python3 "$STATE_DIR/free-models-roster.py" "${roster_args[@]}" >&2 ||
+        echo "warning: roster not updated; the next run tries again" >&2
+fi
+
+# 9. Success.
 cat_mtime="$(stat -c %Y "$CATALOGUE")"
 state_mtime="$(stat -c %Y "$STATE_FILE")"
 echo "refresh ok: catalogue mtime $cat_mtime generated_unix $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["summary"]["generated_unix"])' "$CATALOGUE" 2>/dev/null || echo unknown) state mtime $state_mtime"

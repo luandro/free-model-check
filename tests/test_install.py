@@ -45,6 +45,11 @@ counts = [len(json.load(open(p))["models"]) for p in sys.argv[1:3]]
 json.dump(counts, open(os.path.expanduser("~/changes-call.json"), "w"))
 '''
 
+STUB_ROSTER = '''import json, os, sys
+json.dump(sys.argv[1:], open(os.path.expanduser("~/roster-call.json"), "w"))
+sys.exit(2 if os.path.exists(os.path.expanduser("~/roster-fails")) else 0)
+'''
+
 
 def record(name, source, provider="p"):
     return {"model": {"name": name},
@@ -298,6 +303,33 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(call["argv"][call["argv"].index("--previous") + 1],
                          str(self.state / "free_models.json"))
         self.assertEqual(call["unbilled"], "groq")
+
+    def test_refresh_updates_the_roster_only_when_asked(self):
+        self.write(self.repo / "scripts/free-models-roster.py", STUB_ROSTER)
+        self.install()
+        call = self.home / "roster-call.json"
+        base = ["--apply", "--roster", str(self.state / "roster.json"),
+                "--state", str(self.state / "free_models_junior.json")]
+        dotenv = (self.repo / ".env").read_text()
+        for value, expected in ((None, None), ("off", None), ("yes", None),
+                                ("private", base), ("any", [*base, "--allow-training"])):
+            with self.subTest(value):
+                call.unlink(missing_ok=True)
+                (self.repo / ".env").write_text(
+                    dotenv + (f"FREE_MODELS_ROSTER={value}\n" if value else ""))
+                result = self.refresh()
+                self.assertEqual(result.returncode, 0, result.output)
+                self.assertEqual(json.loads(call.read_text()) if call.exists() else None, expected)
+                self.assertEqual("must be private, any or off" in result.output, value == "yes")
+        # A roster that cannot be updated is a warning, and an offline sweep leaves it alone.
+        (self.home / "roster-fails").touch()
+        result = self.refresh()
+        self.assertEqual(result.returncode, 0, result.output)
+        self.assertIn("roster not updated", result.output)
+        call.unlink()
+        (self.home / "offline").touch()
+        self.assertEqual(self.refresh().returncode, 0)
+        self.assertFalse(call.exists())
 
     def test_stale_previous_catalogue_does_not_block_forever(self):
         self.next_catalogue(catalogue([record("a", "kilo"), record("b", "openrouter")]))
