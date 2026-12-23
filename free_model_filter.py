@@ -2454,21 +2454,25 @@ def fill_specialized_from_llmstats(
     return filled
 
 
-def matching_llmstats(
-    route: FreeRoute, rows: list[dict[str, Any]], min_confidence: float
-) -> list[dict[str, Any]]:
-    """Coding/Agentic of every llm-stats row that matches a route well enough.
+def exact_names(aliases: list[str]) -> set[str]:
+    """Normalised names, with a dotted "v1.1" read as "1.1" and nothing more."""
+    return {normalize_text(re.sub(r"(?<![a-z0-9])v(?=\d+\.\d)", "", a, flags=re.I)) for a in aliases}
 
-    Matching drops reasoning qualifiers and can rate a variant above the model's
-    own row, so the best match is not safe to trust alone. A row without an
-    overall index counts too.
+
+def matching_llmstats(route: FreeRoute, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Coding/Agentic of every llm-stats row that carries one of a route's names.
+
+    No fuzzy matching: it can pick a sibling model while the model's own row does
+    not match at all, and a missing score is safe where a wrong one is not. Every
+    equal row counts, also one without an overall index.
     """
+    # Not route.aliases: a provider can add its base model there, so that
+    # "qwen3.6-plus-preview" would take the score of "qwen3.6-plus".
+    names = exact_names(alias_variants(route.route_model, route.model_name))
     return [
         {"coding": _as_float(row.get("index_code")), "agentic": _as_float(row.get("index_agents"))}
         for row in rows
-        if compare_alias_sets(
-            route.aliases, llmstats_aliases({"id": row.get("model_id"), "name": row.get("name")})
-        )[0] >= min_confidence
+        if names & exact_names(llmstats_aliases({"id": row.get("model_id"), "name": row.get("name")}))
     ]
 
 
@@ -5336,7 +5340,7 @@ def run(args: argparse.Namespace) -> int:
     specialized_filled += fill_unproven_specialized(
         unproven,
         {
-            _route_key(route): matching_llmstats(route, published_rows, args.llmstats_match_threshold)
+            _route_key(route): matching_llmstats(route, published_rows)
             for route in routes
         },
     )

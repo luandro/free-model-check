@@ -184,8 +184,8 @@ class Run(unittest.TestCase):
             self.assertEqual([quality[k] for k in ("coding", "agentic", "specialized_source")],
                              [18.0, None, "llm-stats"])
 
-    def assert_unproven_coding(self, rows, coding):
-        self.web.bodies[f.DEFAULT_OPENCODE_URL] = {"data": [zen("wisp-v1.1-free")]}
+    def assert_unproven_coding(self, rows, coding, route="wisp-v1.1-free"):
+        self.web.bodies[f.DEFAULT_OPENCODE_URL] = {"data": [zen(route)]}
         for order in (rows, rows[::-1]):
             with mock.patch.object(f, "fetch_llmstats", return_value=(order, None)):
                 quality = self.run_main(llmstats=True)["unproven"][0]["quality"]
@@ -205,6 +205,27 @@ class Run(unittest.TestCase):
             {"model_id": "wisp-v1.1-thinking", "name": "Wisp v1.1 (Thinking)", "index_general": 60.0,
              "index_code": 27.5},
         ], 18.0)
+
+    def test_v1_1_and_1_1_are_the_same_version(self):
+        self.assert_unproven_coding(
+            [{"model_id": "kite-1.1", "name": "Kite 1.1", "index_code": 27.52}], 27.52, "kite-v1.1-free")
+
+    def test_a_different_model_never_gives_an_unproven_model_its_score(self):
+        for route, rows in (
+            ("gemini-3.5-flash-exp-free", (("gemini-3.5-flash-cyber", 25.36), ("gemini-3.5-flash", 24.62))),
+            ("phi-4-preview-free", (("hy4-preview", 32.07), ("phi-4", 3.18))),
+            ("nemotron-3-nano-omni-30b-a3b-reasoning-free", (("nemotron-3-nano-30b-a3b", 12.0),)),
+        ):
+            with self.subTest(route):
+                self.assert_unproven_coding(
+                    [{"model_id": i, "name": i, "index_general": 30.0, "index_code": c} for i, c in rows],
+                    None, route)
+
+    def test_a_providers_base_model_alias_is_not_one_of_the_routes_names(self):
+        route = f.FreeRoute(
+            provider="aihubmix", route_model="qwen3.6-plus-preview-free", model_name="Qwen3.6 Plus Preview",
+            api_base=None, aliases=["qwen3.6-plus-preview", "qwen3.6-plus"], raw_index=0, source="aihubmix")
+        self.assertEqual(f.matching_llmstats(route, [{"model_id": "qwen3.6-plus", "index_code": 24.22}]), [])
 
     def test_an_unproven_models_routes_share_the_lowest_score(self):
         keys = [("kilo", "a"), ("opencode", "a-free"), ("zenmux", "unmatched")]
