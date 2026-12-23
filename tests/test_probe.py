@@ -24,6 +24,15 @@ def body(message=None, finish="stop", **extra):
     return json.dumps({"choices": [choice], **extra}).encode()
 
 
+# What the software factory reads from the state file (see "The software factory" in the README).
+FACTORY_SAMPLE = Path(__file__).resolve().parent / "fixtures" / "factory_source_v2.json"
+FACTORY_TOP = {"schema_version": int, "generated_unix": int, "catalogue_generated_unix": int, "models": list}
+FACTORY_MODEL = {"lane": str, "rank": (int, type(None)), "intelligence": (int, float, type(None)),
+                 "coding": (int, float, type(None)), "agentic": (int, float, type(None)),
+                 "agent_ready": bool, "routes": list}
+FACTORY_ROUTE = {"provider": str, "route_model": str, "state": str, "last_probed": (str, type(None)),
+                 "last_ok": (str, type(None)), "verification": (str, type(None))}
+
 TOOL_CALL = {"content": None, "tool_calls": [
     {"function": {"name": "get_weather", "arguments": '{"city": "Rio Branco"}'}}]}
 
@@ -175,6 +184,42 @@ class SweepTest(unittest.TestCase):
         self.assertEqual((entry["trains_on_prompts"], entry["context"], entry["match_method"]),
                          (True, 1000, "exact"))
         self.assertEqual((entry["state"], entry["available"]), ("ok", True))
+
+    def assert_factory_reads(self, data):
+        def check(item, fields):
+            for name, kind in fields.items():
+                self.assertIn(name, item)
+                self.assertIsInstance(item[name], kind, name)
+
+        check(data, FACTORY_TOP)
+        self.assertEqual(data["schema_version"], 2)
+        for model in data["models"]:
+            check(model, FACTORY_MODEL)
+            self.assertIn(model["lane"], ("ranked", "unproven"))
+            self.assertEqual(model["rank"] is None, model["lane"] == "unproven")
+            for entry in model["routes"]:
+                check(entry, FACTORY_ROUTE)
+                self.assertIs(entry.get("attested", False), False)  # only written to refuse a route
+
+    def test_factory_contract(self):
+        sample = json.loads(FACTORY_SAMPLE.read_text())
+        self.assert_factory_reads(sample)
+        self.assertEqual({m["lane"] for m in sample["models"]}, {"ranked", "unproven"})
+        unattested = route("groq", "m", verification="quota-free", env_key="GROQ_API_KEY",
+                           api_base="https://api.groq.com/openai/v1")
+        with mock.patch.dict(os.environ, {"GROQ_API_KEY": "k", "FREE_MODELS_UNBILLED": ""}):
+            self.run_sweep([record("a", 30, 20, routes=[route(), unattested])],
+                           [record("new", None, routes=[route(model="new:free")])])
+        state = json.loads(self.state.read_text())
+        self.assert_factory_reads(state)
+        ranked, unproven = state["models"]
+        self.assertEqual((ranked["lane"], ranked["rank"], ranked["intelligence"], ranked["coding"]),
+                         ("ranked", 1, 30, 20))
+        self.assertEqual((unproven["lane"], unproven["rank"]), ("unproven", None))
+        probed, refused = ranked["routes"]
+        self.assertEqual((probed["state"], probed["verification"]), ("ok", "zero-priced"))
+        self.assertTrue(probed["last_probed"] and probed["last_ok"])
+        self.assertIs(refused["attested"], False)
 
     def test_other_verifications_are_never_probed(self):
         self.run_sweep([record("a", 30, routes=[route(verification="free-tier")])])

@@ -5272,7 +5272,9 @@ def run(args: argparse.Namespace) -> int:
         include_unscored=bool(args.include_unscored),
     )
 
-    scored_keys = set(stealth_scores_by_route)
+    # A StealthMark match only classifies a model AA does not cover: for one with
+    # an AA entry and no score it is never applied, so the model is still unproven.
+    scored_keys = {_route_key(r) for r in stealth_routes}
     scored_identities: set[str] = set()
     for record in (*selected, *rejected):
         if record["quality"]["score_source"] == "missing":

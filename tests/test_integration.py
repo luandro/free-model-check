@@ -93,8 +93,8 @@ class Run(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def run_main(self, *extra, key=True):
-        argv = ["f", "--require-agent-ready", "--skip-stealthmark", "--skip-llmstats",
+    def run_main(self, *extra, key=True, stealthmark=False):
+        argv = ["f", "--require-agent-ready", *([] if stealthmark else ["--skip-stealthmark"]), "--skip-llmstats",
                 "--output-prefix", str(self.tmp / "free_models"), "--cache-dir", str(self.tmp / "cache")]
         argv += ["--aa-api-key", FAKE_KEY] if key else []
         out = io.StringIO()
@@ -128,6 +128,31 @@ class Run(unittest.TestCase):
         self.assertIsInstance(out["summary"]["prices_validated_unix"], int)
         self.assertIs(out["summary"]["offline"], False)
         self.assertEqual(out["summary"]["provider_keys"], [])
+
+    def test_only_a_score_that_was_used_keeps_a_model_out_of_unproven(self):
+        # Atlas 9 has an AA entry without a score, so its StealthMark match is never applied.
+        self.web.bodies[f.DEFAULT_AA_URL] = {**AA, "data": [
+            *AA["data"], {"id": "atlas-9", "slug": "atlas-9", "name": "Atlas 9", "evaluations": {}}]}
+        self.web.bodies[f.DEFAULT_OPENCODE_URL] = {"data": [
+            zen(m) for m in ("flint-v1.1-free", "atlas-9-free", "ember-2-free", "comet-3-free")]}
+        self.web.bodies["https://zenmux.ai/api/v1/models"] = {"data": [
+            *ZENMUX["data"], {**ZENMUX["data"][0], "id": "acme/atlas-9", "display_name": "Acme: Atlas 9"}]}
+        stealth = [
+            {"id": name, "name": name, "general": general, "visual": None, "overall": general}
+            for name, general in (("Flint 1.1", 10.0), ("Atlas 9", 10.0), ("Ember 2", 10.0), ("Comet 3", 60.0))
+        ]
+        self.web.bodies[f.DEFAULT_MODELS_DEV_URL] = {
+            **MODELS_DEV, "acme/atlas-9": {**MODELS_DEV["acme/wren-7"], "id": "acme/atlas-9", "name": "Atlas 9"}}
+        with mock.patch.object(f, "fetch_stealthmark", return_value=(stealth, None)):
+            out = self.run_main(stealthmark=True)
+        promoted = json.loads((self.tmp / "free_models_stealthmark.json").read_text())["models"]
+
+        def ids(records):
+            return [sorted(r["route_model"] for r in m["free_routes"]) for m in records]
+
+        self.assertEqual(ids(out["unproven"]), [["acme/atlas-9", "atlas-9-free"]])
+        self.assertEqual(sorted(ids(out["models"])), [["acme/wren-7"], ["flint-v1.1-free"]])
+        self.assertEqual(ids(promoted), [["comet-3-free"]])
 
     def test_quota_free_needs_attestation_and_key_names_only(self):
         os.environ.update(GROQ_API_KEY=FAKE_KEY, GEMINI_API_KEY=FAKE_KEY, MYSTERY_API_KEY=FAKE_KEY,
