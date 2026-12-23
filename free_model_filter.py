@@ -2454,6 +2454,42 @@ def fill_specialized_from_llmstats(
     return filled
 
 
+def tied_llmstats(
+    route: FreeRoute, entries: list[dict[str, Any]], min_confidence: float
+) -> list[dict[str, Any]]:
+    """Every entry that matches a route as well as its best one does.
+
+    Matching drops reasoning qualifiers, so variants of one model tie and the
+    feed's order would otherwise pick between them.
+    """
+    best, score, _method = match_llmstats(route, entries, min_confidence)
+    if best is None:
+        return []
+    return [e for e in entries if compare_alias_sets(route.aliases, llmstats_aliases(e))[0] == score]
+
+
+def fill_unproven_specialized(
+    records: list[dict[str, Any]],
+    tied_by_route: dict[tuple[str, str], list[dict[str, Any]]],
+) -> int:
+    """Give unproven records the lowest Coding/Agentic their llm-stats matches allow.
+
+    The factory decides who may build from these, so any doubt about which entry
+    is the model counts against it: one match without a value leaves it empty.
+    """
+    filled = 0
+    for record in records:
+        quality = record["quality"]
+        tied = [e for route in record["free_routes"] for e in tied_by_route.get(_route_key(route), [])]
+        for field in ("coding", "agentic"):
+            values = [e.get(field) for e in tied]
+            if values and all(isinstance(v, (int, float)) for v in values):
+                quality[field] = min(values)
+                quality["specialized_source"] = "llm-stats"
+        filled += quality.get("specialized_source") == "llm-stats"
+    return filled
+
+
 RANK_DRAWS = 4000
 RANK_COVERAGE = 0.80
 RANK_SEED = 20261113
@@ -5292,7 +5328,13 @@ def run(args: argparse.Namespace) -> int:
         args,
     )
     # Shown so a reader can judge them; the lane stays unranked and in name order.
-    specialized_filled += fill_specialized_from_llmstats(unproven, ls_by_route)
+    specialized_filled += fill_unproven_specialized(
+        unproven,
+        {
+            _route_key(route): tied_llmstats(route, published_entries, args.llmstats_match_threshold)
+            for route in routes
+        },
+    )
 
     summary.update(
         {

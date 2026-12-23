@@ -170,6 +170,29 @@ class Run(unittest.TestCase):
         self.assertEqual(shown("atlas-9-free"), [None, 41.0, 33.0, "llm-stats"])
         self.assertEqual(shown("ember-2-free"), [None, None, None, None])
 
+    def test_tied_llmstats_variants_give_an_unproven_model_the_lowest_score(self):
+        # Matching drops "(Thinking)", so both rows are an exact match for the route.
+        self.web.bodies[f.DEFAULT_OPENCODE_URL] = {"data": [zen("atlas-9-free")]}
+        rows = [
+            {"model_id": "atlas-9-thinking", "name": "Atlas 9 (Thinking)", "index_general": 60.0,
+             "index_code": 27.5, "index_agents": 20.0},
+            {"model_id": "atlas-9", "name": "Atlas 9", "index_general": 40.0, "index_code": 18.0},
+        ]
+        for order in (rows, rows[::-1]):
+            with mock.patch.object(f, "fetch_llmstats", return_value=(order, None)):
+                quality = self.run_main(llmstats=True)["unproven"][0]["quality"]
+            self.assertEqual([quality[k] for k in ("coding", "agentic", "specialized_source")],
+                             [18.0, None, "llm-stats"])
+
+    def test_an_unproven_models_routes_share_the_lowest_score(self):
+        keys = [("kilo", "a"), ("opencode", "a-free"), ("zenmux", "unmatched")]
+        tied = {keys[0]: [{"coding": 30.0, "agentic": 9.0}], keys[1]: [{"coding": 20.0, "agentic": 12.0}]}
+        for order in (keys, keys[::-1]):
+            record = {"quality": {}, "free_routes": [{"provider": p, "route_model": m} for p, m in order]}
+            self.assertEqual(f.fill_unproven_specialized([record], tied), 1)
+            self.assertEqual(record["quality"],
+                             {"coding": 20.0, "agentic": 9.0, "specialized_source": "llm-stats"})
+
     def test_quota_free_needs_attestation_and_key_names_only(self):
         os.environ.update(GROQ_API_KEY=FAKE_KEY, GEMINI_API_KEY=FAKE_KEY, MYSTERY_API_KEY=FAKE_KEY,
                           FREE_MODELS_UNBILLED="groq")
