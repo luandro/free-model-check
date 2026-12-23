@@ -136,8 +136,8 @@ which is what a new price looks like. It maintains only the entries it owns in `
 `~/.software-factory/roster.json`; hand-written entries are left alone. It adds
 no route that may train on prompts unless `--allow-training` is passed.
 
-By default it runs only when you run it. To run it after every successful probe,
-set `FREE_MODELS_ROSTER` in the repository's `.env`:
+By default it runs only when you run it. To have the timers run it after every
+successful probe, set `FREE_MODELS_ROSTER` in the repository's `.env`:
 
 | Value | Effect |
 |---|---|

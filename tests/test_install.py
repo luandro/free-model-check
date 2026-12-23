@@ -321,6 +321,12 @@ class InstallTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.output)
                 self.assertEqual(json.loads(call.read_text()) if call.exists() else None, expected)
                 self.assertEqual("must be private, any or off" in result.output, value == "yes")
+        # The environment wins over the .env, which still says "any".
+        call.unlink()
+        self.env["FREE_MODELS_ROSTER"] = "off"
+        self.refresh()
+        self.assertFalse(call.exists())
+        del self.env["FREE_MODELS_ROSTER"]
         # A roster that cannot be updated is a warning, and an offline sweep leaves it alone.
         (self.home / "roster-fails").touch()
         result = self.refresh()
