@@ -223,6 +223,9 @@ class Run(unittest.TestCase):
         for name, count in (("Ember 4 Flash 1017", 0), ("Ember 4 Flash", 0), ("Ember 4 Flash 1214", 1)):
             rows = [{"model_id": "ember-4-flash", "name": name, "index_code": 29.0}]
             self.assertEqual(len(f.matching_llmstats(route, rows)), count, name)
+        route.model_name = "Ember 4 Flash 2026-12-14"
+        rows = [{"model_id": "ember-4-flash", "name": "Ember 4 Flash 2026-10-17", "index_code": 29.0}]
+        self.assertEqual(f.matching_llmstats(route, rows), [])
 
     def test_coding_is_part_of_the_name_except_on_aihubmix(self):
         rows = [{"model_id": "glm-5.3", "name": "GLM-5.3", "index_code": 33.8}]
