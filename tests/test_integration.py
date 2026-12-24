@@ -216,6 +216,14 @@ class Run(unittest.TestCase):
             api_base=None, aliases=["qwen3.6-plus-preview", "qwen3.6-plus"], raw_index=0, source="aihubmix")
         self.assertEqual(f.matching_llmstats(route, [{"model_id": "qwen3.6-plus", "index_code": 24.22}]), [])
 
+    def test_a_different_snapshot_date_in_a_name_is_another_model(self):
+        route = f.FreeRoute(
+            provider="opencode", route_model="ember-4-flash-free", model_name="Ember 4 Flash 1214 Free",
+            api_base=None, aliases=[], raw_index=0, source="opencode")
+        for name, count in (("Ember 4 Flash 1017", 0), ("Ember 4 Flash", 0), ("Ember 4 Flash 1214", 1)):
+            rows = [{"model_id": "ember-4-flash", "name": name, "index_code": 29.0}]
+            self.assertEqual(len(f.matching_llmstats(route, rows)), count, name)
+
     def test_coding_is_part_of_the_name_except_on_aihubmix(self):
         rows = [{"model_id": "glm-5.3", "name": "GLM-5.3", "index_code": 33.8}]
         for provider, count in (("aihubmix", 1), ("zenmux", 0)):

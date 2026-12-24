@@ -131,7 +131,8 @@ marker, punctuation and the `v` of `v1.1`; `+`, the dot between digits and
 bracketed words count. On AIHubMix a leading `coding-` is ignored too, as it is
 AIHubMix's own route name. Among equal rows, also those without an overall index,
 the lowest value wins. The fields are `null` when one of those rows lacks the
-value or any route of the model has no equal row.
+value, when any route of the model has no equal row, or when the names carry
+different snapshot dates (`1214`).
 
 Renaming one of these fields, or changing what it means, needs a new
 `schema_version`. `tests/fixtures/factory_source_v2.json` is the sample that the

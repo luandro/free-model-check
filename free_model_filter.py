@@ -2473,6 +2473,11 @@ def exact_names(*values: str) -> set[str]:
     return names - {""}
 
 
+def snapshot_dates(*values: str) -> set[str]:
+    """The snapshot numbers in a model's names, such as 1214 or 20261214."""
+    return set(re.findall(r"(?<!\d)\d{4,8}(?!\d)", " ".join(clean_text(v) for v in values)))
+
+
 def matching_llmstats(route: FreeRoute, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Coding/Agentic of every llm-stats row that carries one of a route's names.
 
@@ -2487,10 +2492,14 @@ def matching_llmstats(route: FreeRoute, rows: list[dict[str, Any]]) -> list[dict
         # "coding-glm-4.7" is AIHubMix's own route name for glm-4.7.
         own += [re.sub(r"^coding[-_ ]+", "", clean_text(v), flags=re.I) for v in own]
     names = exact_names(*own)
+    # A snapshot date may stand in one name only: "deepseek-v4.1-flash" shown as
+    # "DeepSeek V4.1 Flash 1214" is not the row of another snapshot, or of none.
+    dates = snapshot_dates(route.route_model, route.model_name)
     return [
         {"coding": _as_float(row.get("index_code")), "agentic": _as_float(row.get("index_agents"))}
         for row in rows
         if names & exact_names(row.get("model_id"), row.get("name"))
+        and dates == snapshot_dates(row.get("model_id"), row.get("name"))
     ]
 
 
